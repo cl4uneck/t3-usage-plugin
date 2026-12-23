@@ -42,7 +42,7 @@ export function selectLatestRelease(releases, currentVersion, includePrerelease,
 }
 
 export function shouldCheckUpdates(cache, now, intervalMs = UPDATE_CHECK_INTERVAL_MS) {
-  return !cache || !Number.isFinite(cache.checkedAt) || (now - cache.checkedAt) >= intervalMs
+  return !cache || !Number.isFinite(cache.checkedAt) || cache.checkedAt > now + 5 * 60000 || (now - cache.checkedAt) >= intervalMs
 }
 
 export function isUpdateDismissed(update, dismissedVersion) {

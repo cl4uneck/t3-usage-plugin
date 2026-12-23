@@ -11,7 +11,7 @@ function Example() {
   const [theme]=useState('dark')
   const setPrefs=patch=>update(previous=>({...previous,...patch}))
   const now=Date.UTC(2026,11,16,16)
-  return <Monitor data={{...demo(now,range),demoLabel:lang==='ru'?'Демонстрационные данные':undefined}} now={now} example initialOpen currentVersion="0.2.1"
+  return <Monitor data={{...demo(now,range),demoLabel:lang==='ru'?'Демонстрационные данные':undefined}} now={now} example initialOpen currentVersion="0.2.2"
     {...{range,setRange,prefs,setPrefs,lang,theme}} used={prefs.showUsed} setUsed={showUsed=>setPrefs({showUsed})}/>
 }
 createRoot(document.getElementById('monitor')).render(<Example/>)

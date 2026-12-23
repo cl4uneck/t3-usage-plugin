@@ -1,6 +1,7 @@
 import React,{memo,useMemo,useEffect,useState,useRef,useCallback} from 'react'
 import {History} from './History.jsx'
 import {track} from './tracking.js'
+import {canonicalDriver} from './model.js'
 import {normalizeLang} from './i18n.js'
 import {checkForUpdates,shouldCheckUpdates,isUpdateDismissed,compareVersions} from './updates.js'
 
@@ -34,7 +35,7 @@ export function normalizePrefs(raw) {
   const num=v=>typeof v==='number'&&Number.isFinite(v)
   return {
     lang:['en','ru','zh','auto'].includes(r.lang)?r.lang:'en',
-    hiddenDrivers:Array.isArray(r.hiddenDrivers)?[...new Set(r.hiddenDrivers.filter(x=>typeof x==='string'))]:[],
+    hiddenDrivers:Array.isArray(r.hiddenDrivers)?[...new Set(r.hiddenDrivers.filter(x=>typeof x==='string').map(canonicalDriver))]:[],
     size:['sm','md','lg'].includes(r.size)?r.size:'md',
     opacity:Math.round(clamp(r.opacity,50,100,100)),
     position:pos&&typeof pos==='object'&&num(pos.x)&&num(pos.y)?{x:Math.round(pos.x),y:Math.round(pos.y)}:null,
@@ -150,10 +151,10 @@ export function useTracking(environmentId,fallback,now) {
   const byEnv=useProviders()
   const fromAtom=byEnv?.get?.(environmentId)
   const atomOk=Array.isArray(fromAtom)
-  const providers=atomOk?fromAtom:fallback
+  const previous=useStored('tracking-v1-'+environmentId,empty)
+  const providers=atomOk?fromAtom:Array.isArray(fallback)&&fallback.length===0&&Array.isArray(previous)&&previous.length>0?null:fallback
   const sourceScope=atomOk?'atom':Array.isArray(fallback)?'chat-fallback':'unavailable'
   const key='tracking-v1-'+environmentId
-  const previous=useStored(key,empty)
   const {result,observedNow}=useMemo(()=>{
     const observedNow=Math.max(now,Date.now())
     return {result:track(previous,providers,observedNow),observedNow}
@@ -180,25 +181,29 @@ function requestUpdate(currentVersion,now) {
   if(disposed||typeof globalThis.fetch!=='function'||!shouldCheckUpdates(lastUpdate,now)) return
   const gen=++activeGeneration
   activeAbort=typeof AbortController==='function'?new AbortController():null
-  const signal=activeAbort?.signal
+  const controller=activeAbort
+  const signal=controller?.signal
+  let timedOut=false, timeout
+  const expiry=new Promise(resolve=>{timeout=setTimeout(()=>{timedOut=true;controller?.abort();resolve({status:'error',checkedAt:now,latest:null})},15000)})
   const request=globalThis.fetch.bind(globalThis)
   const fetchImpl=signal?(url,options)=>request(url,{...options,signal}):request
-  const active=()=>!disposed&&gen===activeGeneration&&!signal?.aborted
+  const active=()=>!disposed&&gen===activeGeneration&&(!signal?.aborted||timedOut)
   inflightPromise=Promise.resolve().then(async()=>{
     if(!active()) return
-    const res=await checkForUpdates({currentVersion,now,fetchImpl})
+    const res=await Promise.race([checkForUpdates({currentVersion,now,fetchImpl}),expiry])
     if(!active()) return
     // Keep a synchronous storage read and the guarded write in the same turn.
     let stored=typeof storage?.get==='function'?storage.get(updateKey,null):null
     if(typeof stored?.then==='function') stored=await stored
     if(!active()) return
     for(const current of [stored,lastUpdate]) {
-      if(current?.checkedAt>res.checkedAt||
-        (current?.checkedAt===res.checkedAt&&current.status==='ok'&&res.status==='error')) return
+      if(current?.checkedAt<=now+5*60000&&(current?.checkedAt>res.checkedAt||
+        (current?.checkedAt===res.checkedAt&&current.status==='ok'&&res.status==='error'))) return
     }
     lastUpdate=res
     if(typeof storage?.set==='function') await storage.set(updateKey,res)
   }).catch(()=>{}).finally(()=>{
+    clearTimeout(timeout)
     if(gen===activeGeneration) {
       activeAbort=null
       inflightPromise=null
@@ -210,15 +215,16 @@ function requestUpdate(currentVersion,now) {
 export function useUpdateCheck({enabled,currentVersion,now,dismissedUpdate}={}) {
   const cache=useStored(updateKey,null)
   useEffect(()=>{
-    if(Number.isFinite(cache?.checkedAt)&&(!lastUpdate||cache.checkedAt>=lastUpdate.checkedAt)) lastUpdate=cache
-    if(enabled&&shouldCheckUpdates(cache,now)) requestUpdate(currentVersion,now)
+    if(!enabled) { activeGeneration++; activeAbort?.abort(); activeAbort=null; inflightPromise=null; return }
+    if(Number.isFinite(cache?.checkedAt)&&cache.checkedAt<=now+5*60000&&(!lastUpdate||lastUpdate.checkedAt>now+5*60000||cache.checkedAt>=lastUpdate.checkedAt)) lastUpdate=cache
+    if(shouldCheckUpdates(cache,now)) requestUpdate(currentVersion,now)
   },[enabled,cache,now,currentVersion])
-  return enabled&&cache?.latest&&!isUpdateDismissed(cache.latest,dismissedUpdate)&&compareVersions(cache.latest.version,currentVersion)===1?cache.latest:null
+  return enabled&&Number.isFinite(cache?.checkedAt)&&cache.checkedAt<=now+5*60000&&cache?.latest&&!isUpdateDismissed(cache.latest,dismissedUpdate)&&compareVersions(cache.latest.version,currentVersion)===1?cache.latest:null
 }
 
-export const LiveHistory=memo(function LiveHistory({range,driver,lang}) {
+export const LiveHistory=memo(function LiveHistory({range,driver,lang,hiddenDrivers}) {
   const history=useUsage(range)
-  return <History history={history} range={range} driver={driver} lang={lang}/>
+  return <History history={history} range={range} driver={driver} lang={lang} hiddenDrivers={hiddenDrivers}/>
 })
 
 export function openExtensionSettings() {

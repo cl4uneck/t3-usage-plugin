@@ -1,4 +1,4 @@
-import {mountHost,checkLifecycle,checkBurst,checkHostResilience,checkUpdates,checkPartialCosts,checkRegression} from '../tests/host.mjs'
+import {mountHost,checkLifecycle,checkBurst,checkHostResilience,checkUpdates,checkPartialCosts,checkRegression,checkHotfix,checkReviewFixes} from '../tests/host.mjs'
 import {chromium} from 'playwright-core'
 import {mkdir,readFile} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
@@ -100,7 +100,7 @@ try {
   await page.evaluate(()=>window.refresh(false))
   await page.locator('.disabled').waitFor()
   assert.match(await page.locator('.tm-tracked').innerText(),/Было 69%/)
-  await page.evaluate(()=>window.refresh(true,9))
+  await page.evaluate(()=>window.refresh(true,9,false,Date.now()+1000))
   await page.locator('.enabled').waitFor()
   assert.match(await page.locator('.tm-tracked').innerText(),/91%/)
   await page.evaluate(()=>window.teardown())
@@ -108,6 +108,8 @@ try {
   await checkUpdates(page)
   await checkPartialCosts(page)
   await checkRegression(page)
+  await checkHotfix(page)
+  await checkReviewFixes(page)
   assert.deepEqual(errors,[])
   console.log('5 PNGs, filters, percentages, ranges, narrow layout, collapse and host transitions OK')
 } finally { await browser.close() }

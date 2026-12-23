@@ -11,9 +11,10 @@ export function sample(previous, used, now, reset) {
 
 export function forecast(points, now) {
   const first=points?.[0], last=points?.at(-1)
-  if (!first || points.length<3 || last.at-first.at<15*minute || now-last.at>10*minute ||
-      last.used<=first.used || last.used>=100 || now>=last.reset) return null
-  const depletionAt=last.at+(100-last.used)*(last.at-first.at)/(last.used-first.used)
-  if(depletionAt<=now) return null
-  return {eta:depletionAt-now, risk:depletionAt<last.reset}
+  if (!first || points.length<3 || last.at-first.at<15*minute || now-last.at>30*minute ||
+      last.used<=first.used || last.used>=100 || (Number.isFinite(last.reset)&&now>=last.reset)) return null
+  const rate=(last.used-first.used)/(last.at-first.at)
+  const depletionAt=last.at+(100-last.used)/rate
+  if(depletionAt<=now) return {eta:0,risk:true,depleted:true,rate}
+  return {eta:depletionAt-now, risk:Number.isFinite(last.reset)&&depletionAt<last.reset}
 }

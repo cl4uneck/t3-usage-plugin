@@ -1,6 +1,7 @@
 export const minute = 60000
-export const drivers = {codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',claudeAgent:'Claude Code',pi:'Pi'}
-export const driverName = id => drivers[id] ?? id
+export const drivers = {codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',claudeAgent:'Claude Code',claude:'Claude Code',pi:'Pi',cursor:'Cursor',muse:'Muse Code',grok:'Grok',fx:'FX',kiro:'Kiro'}
+export const canonicalDriver = id => { const value=typeof id==='string'?id.trim():''; return value.toLowerCase()==='claude' || value.toLowerCase()==='claudeagent'?'claudeAgent':value.toLowerCase() }
+export const driverName = id => Object.hasOwn(drivers,id) ? drivers[id] : id
 export const clamp = n => Math.min(100, Math.max(0, n))
 export const tone = left => left <= 10 ? 'danger' : left <= 25 ? 'warn' : 'ok'
 
@@ -55,10 +56,11 @@ export function suggest(rows) {
   })).filter(g=>g.score>25).sort((a,b)=>b.score-a.score)[0]
 }
 
-export const tokens=b=>['uncachedInput','cacheRead','cacheWrite','output'].reduce((s,k)=>s+(b[k]||0),0)
+const pos=v=>Number.isFinite(v)&&v>0?v:0
+export const tokens=b=>['uncachedInput','cacheRead','cacheWrite','output'].reduce((s,k)=>s+pos(b[k]),0)
 export function totals(buckets) {
-  const sum=k=>buckets.reduce((v,b)=>v+(Number.isFinite(b[k])?b[k]:0),0)
-  const valid=b=>Number.isFinite(b.costUsd)&&b.costUsd>=0
+  const sum=k=>buckets.reduce((v,b)=>v+pos(b[k]),0)
+  const valid=b=>Number.isFinite(b.costUsd)&&b.costUsd>=0&&!(b.costUsd===0&&(b.unpriced===true||(Number.isFinite(b.unpricedRecords)&&b.unpricedRecords>0)))
   return {tokens:buckets.reduce((v,b)=>v+tokens(b),0), input:sum('uncachedInput'),output:sum('output'),
     cache:sum('cacheRead')+sum('cacheWrite'),cost:buckets.reduce((v,b)=>v+(valid(b)?b.costUsd:0),0),priced:buckets.some(valid),unpriced:buckets.some(b=>b.unpriced===true||(Number.isFinite(b.unpricedRecords)&&b.unpricedRecords>0)||!valid(b))}
 }
@@ -100,10 +102,10 @@ export function formatResetTime(resetMs, lang = 'en', now = Date.now()) {
 }
 
 export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 'en') {
-  const hidden = new Set(Array.isArray(hiddenDrivers) ? hiddenDrivers : [])
+  const hidden = new Set((Array.isArray(hiddenDrivers) ? hiddenDrivers : []).map(canonicalDriver))
   const byDriver = new Map()
   for (const r of Array.isArray(rows) ? rows : []) {
-    if (!r || !r.driver || hidden.has(r.driver)) continue
+    if (!r || !r.driver || hidden.has(canonicalDriver(r.driver))) continue
     if (r.status === 'disabled' || r.status === 'missing') continue
     if (!byDriver.has(r.driver)) byDriver.set(r.driver, [])
     byDriver.get(r.driver).push(r)

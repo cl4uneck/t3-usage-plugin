@@ -1,5 +1,5 @@
 import React from 'react'
-import {driverName,tokens,totals} from './model.js'
+import {driverName,tokens,totals,canonicalDriver} from './model.js'
 import {tr} from './i18n.js'
 import {compact as ruCompact,palette} from './format.js'
 
@@ -25,12 +25,17 @@ function Chart({items,range,lang,local,compact,formatCost}) {
   </div>
 }
 
-export function History({history,driver,range,lang='en'}) {
+export function History({history,driver,range,lang='en',hiddenDrivers=[]}) {
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const compact=lang==='ru'?ruCompact:new Intl.NumberFormat(lang,{notation:'compact'}).format
   const formatCost=(cost,priced,unpriced,empty=local('Неполная','Partial','不完整'))=>priced?(unpriced?'~$':'$')+cost.toFixed(2):empty
-  const list=(history?.summary?.buckets||[]).filter(b=>driver==='all'||b.provider===(driver==='claudeAgent'?'claude':driver))
+  const raw=Array.isArray(history?.summary?.buckets)?history.summary.buckets:[]
+  const hidden=new Set(hiddenDrivers.map(canonicalDriver))
+  const selected=raw.filter(b=>driver==='all'||canonicalDriver(b.provider)===canonicalDriver(driver))
+  const list=selected.filter(b=>!hidden.has(canonicalDriver(b.provider)))
+  if(history?.status==='unavailable') return <p>{local('API истории расхода T3 недоступен.','T3 usage history API is unavailable.','T3 用量历史 API 不可用。')}</p>
+  if(selected.length&&!list.length) return <p>{local('Провайдеры с историей скрыты в настройках.','All providers with usage history are hidden in Settings.','有使用记录的提供商均已在设置中隐藏。')}</p>
   if(!list.length) return <p>{{error:local('Не удалось прочитать историю T3.','Could not read T3 history.','无法读取 T3 历史记录。'),loading:local('Загружаем историю…','Loading history…','正在加载…')}[history?.status]||local('Нет истории за этот период. Проверь Usage access в T3.','No history for this period. Check Usage access in T3.','此期间没有记录。请检查 T3 用量访问权限。')}</p>
   const sum=totals(list)
   const models=new Map()

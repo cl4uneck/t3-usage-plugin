@@ -40,7 +40,7 @@ function readSnapshot(item,now) {
     id:item.id,driver:item.driver,
     ...(checked?{checked:item.checked}:{}),
     ...(waiting?{waitSince:item.waitSince}:{}),
-    expires:item.expires,groups,
+    expires:item.expires,groups,status:['enabled','disabled','missing'].includes(item.status)?item.status:(item.awaiting?'disabled':'enabled'),
     ...(typeof item.awaiting==='boolean'?{awaiting:item.awaiting}:{})
   }
 }
@@ -69,6 +69,7 @@ export function track(previous,providers,now) {
     const snapshot=readSnapshot(item,now)
     if(snapshot) saved.set(key(snapshot),snapshot)
   }
+  if(!Array.isArray(providers)) return {rows:[...saved.values()].map(s=>({...s,name:s.id,status:s.status,live:false})),cache:[...saved.values()]}
   const rows=[],cache=[]
   const seen=new Set()
   for(const p of Array.isArray(providers)?providers:[]) {
@@ -84,21 +85,21 @@ export function track(previous,providers,now) {
     const checked=Date.parse(limits?.checkedAt)
     const good=validCheck(checked,now)&&!limits.error&&limits.status!=='error'
     const current=accounts([{...p,enabled:true}],now)[0].groups
-    const newer=good&&current.length>0&&(!last||checked>(last.waitSince??last.checked)||
-      (checked===last.checked&&!last.awaiting&&status==='enabled'))
+    const newer=good&&current.length>0&&(!last||(!last.awaiting&&checked===last.checked&&status==='enabled')||
+      ((!Number.isFinite(last.checked)||checked>last.checked)&&(!Number.isFinite(last.waitSince)||checked>last.waitSince)))
     // Keep names from the current T3 session only. Never persist provider objects.
     const snapshot=newer?{...identity,checked,expires:checked+retention,
       groups:mergeWindows(current,last,now)}:last??(status==='disabled'
         ?{...identity,waitSince:now,expires:now+retention,groups:[],awaiting:true}
         :undefined)
-    if(snapshot?.expires>now) cache.push(status==='disabled'?{...snapshot,awaiting:true}:snapshot)
+    if(snapshot?.expires>now) cache.push(status==='disabled'?{...snapshot,status,awaiting:true,waitSince:snapshot.awaiting&&Number.isFinite(snapshot.waitSince)?snapshot.waitSince:now}:{...snapshot,status})
     const untimed=!last&&!Number.isFinite(checked)&&!limits?.error&&limits?.status!=='error'
     rows.push({...identity,status,name:p.displayName||p.instanceId,
       groups:snapshot?.groups??(untimed?current:[]),checked:snapshot?.checked,
       live:!!newer&&status==='enabled'&&now-checked<=30*minute})
   }
   for(const snapshot of saved.values()) {
-    cache.push({...snapshot,awaiting:true})
+    cache.push({...snapshot,status:'missing',awaiting:true,waitSince:snapshot.awaiting&&Number.isFinite(snapshot.waitSince)?snapshot.waitSince:now})
     rows.push({...snapshot,name:snapshot.id,status:'missing',live:false})
   }
   return {rows,cache}

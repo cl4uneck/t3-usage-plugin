@@ -20,7 +20,7 @@ function deadline(win,now) {
 
 function Quota({win,used,now,lang}) {
   const time=countdown(win.reset-now,lang)
-  const title=tr(lang).resetAt+': '+formatResetTime(win.reset,lang,now)+' ('+time+')'
+  const title=tr(lang).resetAt+': '+(Number.isFinite(win.reset)?formatResetTime(win.reset,lang,now)+' ('+time+')':lang==='ru'?'Неизвестно':lang==='zh'?'未知':'Unknown')
   const remaining=100-win.used
   const v=used?win.used:remaining
   return <div title={title} className={'tm-window '+(win.stale?'stale':tone(remaining))}>
@@ -58,8 +58,8 @@ export function Overview({rows,now,used,lang='en',allHidden=false}) {
     </div>
     <div className="tm-insights">
       <div className={risk?'warn':''}><div><Hourglass size={15}/>{local('Прогноз','Forecast','预测')}</div>
-        <strong>{risk?risk.name+' · '+countdown(risk.prediction.eta,lang):local('Нет прогноза исчерпания','No exhaustion forecast','暂无耗尽预测')}</strong>
-        <p>{risk?risk.account+local(' · лимит закончится до сброса при текущем темпе.',' · At this rate the quota will run out before reset.',' · 按当前速度，配额将在重置前耗尽。'):local('Нужны 15 минут наблюдений и рост расхода. Учитываем сброс.','Requires 15 minutes of increasing usage. Resets are included.','需要观察用量增长至少 15 分钟，并考虑重置。')}</p>
+        <strong>{risk?risk.name+' · '+(risk.prediction.depleted||risk.prediction.eta===0?local('Прогнозный лимит достигнут','Projected limit reached','预计已达到限额'):countdown(risk.prediction.eta,lang)):local('Нет прогноза исчерпания','No exhaustion forecast','暂无耗尽预测')}</strong>
+        <p>{risk?.prediction.depleted?local('\u041f\u0440\u043e\u0433\u043d\u043e\u0437\u043d\u044b\u0439 \u043b\u0438\u043c\u0438\u0442, \u0432\u0435\u0440\u043e\u044f\u0442\u043d\u043e, \u0443\u0436\u0435 \u0434\u043e\u0441\u0442\u0438\u0433\u043d\u0443\u0442 \u2014 \u0436\u0434\u0451\u043c \u043d\u043e\u0432\u044b\u0439 \u0437\u0430\u043c\u0435\u0440 \u0438\u043b\u0438 \u0441\u0431\u0440\u043e\u0441.','Projected limit may already be reached \u2014 waiting for a fresh reading or reset.','\u9884\u8ba1\u989d\u5ea6\u53ef\u80fd\u5df2\u8017\u5c3d\uff0c\u6b63\u5728\u7b49\u5f85\u65b0\u6570\u636e\u6216\u91cd\u7f6e\u3002'):risk?risk.account+local(' · лимит закончится до сброса при текущем темпе.',' · At this rate the quota will run out before reset.',' · 按当前速度，配额将在重置前耗尽。'):local('Нужны 15 минут наблюдений и рост расхода. Учитываем сброс.','Requires 15 minutes of increasing usage. Resets are included.','需要观察用量增长至少 15 分钟，并考虑重置。')}</p>
       </div>
       <div className="ok"><div><Waypoints size={16}/>{local('Делегирование','Delegation','委派')}</div>
         <strong>{pick?pick.name+' · '+pick.account:local('Нет рекомендации','No recommendation','暂无建议')}</strong>

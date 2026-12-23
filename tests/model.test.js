@@ -37,7 +37,8 @@ test('no forecast for unknown, short or stationary observations',()=>{
 test('forecast compares time to depletion with reset, rejects stale readings',()=>{
   const p=[60,70,80].reduce((s,n,i)=>sample(s,n,now-(2-i)*10*m,reset),[])
   assert.deepEqual(forecast(p,now),{eta:20*m,risk:true})
-  assert.equal(forecast(p,now+11*m),null)
+  assert.deepEqual(forecast(p,now+11*m),{eta:9*m,risk:true})
+  assert.equal(forecast(p,now+31*m),null)
   assert.equal(forecast(p.map(v=>({...v,reset:now+5*m})),now).risk,false)
   assert.equal(sample(p,0,now+m,reset).length,1)
   assert.equal(sample(p,81,now+m,reset+60*m).length,1)

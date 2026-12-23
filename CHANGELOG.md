@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.2.2]
+
+- The compact bar and expanded panel now follow the bottom edge of the T3 Code header as its height or padding changes. The entire bar and the **Settings** button stay clickable.
+- Pressing `Escape` to close the monitor no longer stops an active chat response.
+- Hiding a provider now works across **Quotas**, **Usage**, and **Providers**, including when Claude appears under different IDs. You can still show or hide any provider in **Settings**.
+- Delegation warnings stay visible after the predicted time your quota runs out, until a fresh reading arrives.
+- Account statuses stay visible during brief T3 Code reloads.
+- **Usage** shows `Partial` when none of the records have prices and `$0.00` for free usage.
+- Update checks now time out and ignore timestamps in the future.
+- Cursor, Muse Code, and Grok now appear under their correct names.
+
 ## [0.2.1]
 
 - Click anywhere on the compact bar to open the panel, even in the Electron title bar.

@@ -3,7 +3,7 @@ import {Monitor} from './Monitor.jsx'
 import {tr} from './i18n.js'
 import {useProfilePrefs,detectCapabilities,LiveHistory,useClock,useTracking,useHostLang,useHostTheme,useUpdateCheck,openExtensionSettings} from './host.jsx'
 
-const currentVersion=(typeof host !== 'undefined' && host?.manifest?.version) || '0.2.1'
+const currentVersion=(typeof host !== 'undefined' && host?.manifest?.version) || '0.2.2'
 
 const Live=memo(function Live({environmentId,providers,model,providerInstanceId,childrenCount,usedTokens,maxTokens,usedPercentage}) {
   const [range,setRange]=useState('24h')

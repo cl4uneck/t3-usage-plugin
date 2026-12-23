@@ -1,7 +1,7 @@
 import React,{useState,useEffect,useLayoutEffect,useRef} from 'react'
 import {Activity,ChartNoAxesColumn,ChevronDown,GripHorizontal,Layers,Minus,Orbit,Settings as Gear,Users,X} from 'lucide-react'
 import {pct} from './format.js'
-import {driverName,tone,clamp,formatResetTime,providerBarItems} from './model.js'
+import {driverName,tone,clamp,formatResetTime,providerBarItems,canonicalDriver} from './model.js'
 import {tr} from './i18n.js'
 import {useQuotas} from './useQuotas.js'
 import {Filter} from './Filter.jsx'
@@ -17,25 +17,46 @@ const tabs=[['quotas',Layers],['usage',ChartNoAxesColumn],['agents',Users],['pro
 const noop=()=>{}
 const viewport=()=>({width:window.innerWidth,height:window.innerHeight})
 
-function constrain({x,y},{width,height},element) {
-  const rect=element.getBoundingClientRect()
-  const limit=Math.max(0,(width-rect.width)/2-8)
-  return {x:Math.min(limit,Math.max(-limit,x)),y:Math.max(0,Math.min(y,140,height-rect.height-16))}
+export function safeTop(inHost) {
+  const bottom=document.querySelector('[data-chat-header]')?.getBoundingClientRect().bottom
+  if(Number.isFinite(bottom)&&bottom>0)return Math.ceil(bottom)+6
+  const probe=document.createElement('div')
+  probe.style.cssText='position:fixed;visibility:hidden;pointer-events:none;height:var(--workspace-topbar-height);width:0;padding:0;border:0'
+  document.documentElement.appendChild(probe)
+  const value=probe.getBoundingClientRect().height
+  probe.remove()
+  return Number.isFinite(value)&&value>0?Math.ceil(value)+6:inHost?58:6
 }
 
-function usePlacement(shell,position,setPrefs,dragMode) {
+function constrain({x,y},{width,height},element,minY) {
+  const rect=element.getBoundingClientRect()
+  const limit=Math.max(0,(width-rect.width)/2-8)
+  return {x:Math.min(limit,Math.max(-limit,x)),y:Math.max(minY,Math.min(y,Math.max(minY,Math.min(minY+140,height-rect.height-16))))}
+}
+
+function usePlacement(shell,position,setPrefs,dragMode,inHost) {
   const [screen,resize]=useState(()=>typeof window==='undefined'?{width:1024,height:768}:viewport())
   const [draft,move]=useState(null)
+  const [minY,setMinY]=useState(()=>safeTop(inHost))
   const origin=useRef(null)
   useEffect(()=>{
-    const update=()=>resize(viewport())
+    const update=()=>{resize(viewport());setMinY(safeTop(inHost))}
     window.addEventListener('resize',update)
-    return ()=>window.removeEventListener('resize',update)
-  },[])
+    let header=null
+    const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(update):null
+    const bind=()=>{
+      const next=document.querySelector('[data-chat-header]')
+      if(next!==header){observer?.disconnect();header=next;if(header&&observer){try{observer.observe(header,{box:'border-box'})}catch{observer.observe(header)}}update()}
+    }
+    const mutations=typeof MutationObserver!=='undefined'?new MutationObserver(bind):null
+    mutations?.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-chat-header']})
+    bind()
+    return ()=>{window.removeEventListener('resize',update);observer?.disconnect();mutations?.disconnect()}
+  },[inHost])
   useLayoutEffect(()=>{
     const element=shell.current
     const place=()=>{
-      const {x,y}=constrain(draft??position??{x:0,y:4},screen,element)
+      const {x,y}=constrain(draft??position??{x:0,y:minY},screen,element,minY)
       element.style.setProperty('--tm-x',x+'px')
       element.style.setProperty('--tm-y',y+'px')
     }
@@ -44,13 +65,13 @@ function usePlacement(shell,position,setPrefs,dragMode) {
     const observer=new ResizeObserver(place)
     observer.observe(element)
     return ()=>observer.disconnect()
-  },[screen,draft,position,shell])
+  },[screen,draft,position,shell,minY])
   useLayoutEffect(()=>{
     if(!dragMode){origin.current=null;move(null)}
   },[dragMode])
   function offset(e) {
     const {dx,dy}=origin.current
-    return constrain({x:e.clientX-dx,y:e.clientY-dy},screen,shell.current)
+    return constrain({x:e.clientX-dx,y:e.clientY-dy},screen,shell.current,minY)
   }
   const handlers={
     onPointerDown(e) {
@@ -78,7 +99,7 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,d
     const names=rows.filter(r=>r.driver===item.driver).map(r=>r.name)
     return [item.name+' · '+names.join(', '),...item.windows.map(w=>
       w.accountName+' · '+w.group+' · '+w.shortLabel+' · '+t.remaining+' '+pct(w.remaining)+' · '+t.used+' '+pct(w.used)+
-      '\n'+t.resetAt+': '+formatResetTime(w.reset,lang,now)+' ('+countdown(w.reset-now,lang)+')'
+      '\n'+t.resetAt+': '+(Number.isFinite(w.reset)?formatResetTime(w.reset,lang,now)+' ('+countdown(w.reset-now,lang)+')':lang==='ru'?'Неизвестно':lang==='zh'?'未知':'Unknown')
     ),item.stale?t.noData:''].join('\n').trim()
   }
   return <div hidden={!compact} className={compact?'tm-pill tm-bar':undefined} onClick={compact&&!dragMode?show:undefined}>
@@ -102,7 +123,7 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,d
 
 export function Monitor({data,now,HistoryView=History,example=false,initialOpen=false,range,setRange,used,setUsed,
   prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,onOpenSettings=noop,
-  onDismissUpdate=noop,currentVersion='0.2.1',capabilities=null}) {
+  onDismissUpdate=noop,currentVersion='0.2.2',capabilities=null}) {
   const [open,expand]=useState(initialOpen)
   const [settings,configure]=useState(false)
   const [dragMode,drag]=useState(false)
@@ -113,13 +134,16 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   const collapseButton=useRef(null),settingsBtnRef=useRef(null),dragBtnRef=useRef(null),doneBtnRef=useRef(null)
   const mergedPrefs={...DEFAULT_PREFS,...prefs}
   const isUsed=used??mergedPrefs.showUsed
-  const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode)
+  const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&typeof host!=='undefined')
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const rows=useQuotas(data,now)
   const enabled=[...new Set(rows.map(r=>r.driver))]
-  const available=rows.filter(r=>!mergedPrefs.hiddenDrivers.includes(r.driver))
-  const drivers=enabled.filter(d=>!mergedPrefs.hiddenDrivers.includes(d))
+  const hiddenSet=new Set(mergedPrefs.hiddenDrivers.map(canonicalDriver))
+  const available=rows.filter(r=>!hiddenSet.has(canonicalDriver(r.driver)))
+  const drivers=enabled.filter(d=>!hiddenSet.has(canonicalDriver(d)))
+  const tracked=data.tracked??[]
+  const visibleTracked=tracked.filter(r=>!hiddenSet.has(canonicalDriver(r.driver)))
   const current=available.find(r=>r.id===data.providerInstanceId)
   const filter=drivers.includes(driver)||(driver==='current'&&current)?driver:'all'
   const active=filter==='current'?current.driver:filter
@@ -174,7 +198,9 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   useEffect(()=>{
     if(!open)return
     const escape=e=>{
-      if(e.key!=='Escape')return
+      if(e.key!=='Escape'||e.defaultPrevented||e.isComposing||e.repeat||!(shell.current?.contains(e.target)||shell.current?.contains(document.activeElement)))return
+      e.preventDefault()
+      e.stopPropagation()
       if(dragMode)drag(false)
       else if(settings)configure(false)
       else close()
@@ -205,7 +231,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
         <button ref={settingsBtnRef} aria-label={settings?t.close:t.settings} title={settings?t.close:t.settings} onClick={()=>configure(!settings)}><GearIcon size={17}/></button>
         <button ref={collapseButton} aria-label={t.collapse} title={t.collapse} onClick={()=>close()}><Minus size={18}/></button>
       </div>
-      {settings?<Settings drivers={[...new Set([...enabled,...(data.tracked??[]).map(r=>r.driver)])]}
+      {settings?<Settings drivers={[...new Set([...enabled,...(data.tracked??[]).map(r=>r.driver),...mergedPrefs.hiddenDrivers].map(canonicalDriver))]}
         prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,onOpenSettings,dragBtnRef}} onDrag={()=>drag(true)}/>:<>
         <nav>{tabs.map(([name,Icon],i)=><button key={name} aria-pressed={tab===i} onClick={()=>setTab(i)}><Icon size={15}/>{t.tabs[name]}</button>)}</nav>
         <main>
@@ -221,12 +247,12 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
               <div className="tm-segment">{['24h','7d','30d','90d'].map((v,i)=><button aria-pressed={v===range} key={v}
                 onClick={()=>setRange(v)}>{[t.h24,t.d7,t.d30,t.d90][i]}</button>)}</div>}
           </div>}
-          {tab===0&&!!enabled.length&&<Visibility drivers={enabled} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
+          {tab===0&&!!enabled.length&&<Visibility drivers={[...new Set(enabled.map(canonicalDriver))]} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
           <TabBoundary key={tab} name={t.tabs[tabs[tab][0]]} lang={lang}>
             {tab===0&&<Overview rows={selected} allHidden={rows.length>0&&available.length===0} now={now} used={isUsed} lang={lang}/>}
-            {tab===1&&<HistoryView history={data.history} driver={active} range={range} lang={lang}/>}
+            {tab===1&&<HistoryView history={data.history} driver={active} range={range} lang={lang} hiddenDrivers={mergedPrefs.hiddenDrivers}/>}
             {tab===2&&<Agents agents={data.agents} childrenCount={data.childrenCount} lang={lang}/>}
-            {tab===3&&<Providers rows={data.tracked??[]} now={now} lang={lang}/>}
+            {tab===3&&<Providers rows={visibleTracked} allHidden={tracked.length>0&&visibleTracked.length===0} now={now} lang={lang}/>}
           </TabBoundary>
         </main>
       </>}

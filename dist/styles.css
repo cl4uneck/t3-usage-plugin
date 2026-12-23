@@ -6,13 +6,13 @@
   font-variant-numeric:tabular-nums; text-align:left; letter-spacing:-.012em;
   container-type:inline-size;
 }
-.tm-overlay {position:fixed;z-index:50;top:4px;left:0;right:0;pointer-events:none;display:flex;justify-content:center;padding:0 12px}
-.tm-overlay .tm-shell {top:calc(var(--tm-y,4px) - 4px);filter:drop-shadow(0 4px 10px #0004)}
-.tm-overlay .tm-panel {max-height:calc(100dvh - var(--tm-y,4px) - 16px);overflow:auto;overscroll-behavior:contain}
+.tm-overlay {position:fixed;z-index:60;top:0;left:0;right:0;pointer-events:none;display:flex;justify-content:center;padding:0 12px}
+.tm-overlay .tm-shell {top:var(--tm-y,6px)}
+.tm-overlay .tm-panel {max-height:calc(100dvh - var(--tm-y,6px) - 16px);overflow:auto;overscroll-behavior:contain}
 .tm-shell {
   -webkit-app-region:no-drag;app-region:no-drag;
   pointer-events:auto;width:min(var(--tm-width,650px),calc(100vw - 24px));margin-inline:auto;
-  opacity:var(--tm-opacity,1);position:relative;left:var(--tm-x,0px);top:var(--tm-y,4px);
+  opacity:var(--tm-opacity,1);position:relative;left:var(--tm-x,0px);top:var(--tm-y,6px);
   color:var(--text);container-type:inline-size;overflow-wrap:anywhere;
 }
 #monitor .tm-shell:not(.tm-compact) {max-width:100%}
@@ -36,7 +36,7 @@
 .t3-monitor .danger,.tm-light .danger {--tone:var(--danger-color)}
 .t3-monitor .stale {--tone:var(--sub)}
 .tm-panel,.tm-bar,.tm-drag-bar,.tm-shell :is(button,select,input,label,.tm-context,.tm-update) {-webkit-app-region:no-drag;app-region:no-drag}
-.tm-panel {background:var(--bg);border-radius:17px;border:1px solid var(--stroke);overflow:hidden}
+.tm-panel {box-shadow:0 10px 26px #0006;background:var(--bg);border-radius:17px;border:1px solid var(--stroke);overflow:hidden}
 .tm-panel :where(.tm-top,nav,nav button,.tm-tools,.tm-list header,.tm-pool,.tm-window small,footer,footer div,.tm-insights>div>div,.tm-report>div,.tm-chart>div,.tm-agent>div),.tm-pill {display:flex;align-items:center;gap:8px}
 .tm-top {padding:18px 20px 12px}
 .tm-logo,.tm-brand,.tm-top button {width:32px;height:32px;display:grid;place-items:center;border-radius:10px}
@@ -108,6 +108,7 @@
 .tm-agent small {display:block;margin-top:2px}
 .tm-agent svg {flex:none}
 .tm-bar,.tm-drag-bar {
+  box-shadow:0 4px 12px #0004;
   display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:3px;
   max-width:100%;padding:4px 6px;background:var(--bg);border:1px solid var(--stroke);border-radius:16px;
   font-size:12px;line-height:1.35

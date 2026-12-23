@@ -16,7 +16,8 @@ export async function mountHost(page, options={}) {
     window.unmountSettings=()=>{flushSync(()=>settingsRoot.unmount());document.getElementById('settings-card').remove()}
     window.setContext=value=>{context=value;render()}
     window.disposeHost=()=>{for(const dispose of disposers.splice(0)) dispose()}
-    const intervals=new Set(),store=new Map(),listeners=new Map()
+    const intervals=new Set(),store=new Map(Object.entries(options.initialStore??{})),listeners=new Map()
+    if(options.fastTimeout) {const original=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>original(fn,ms===15000?250:ms,...args)}
     const start=window.setInterval.bind(window),stop=window.clearInterval.bind(window)
     window.setInterval=(fn,ms,...args)=>{const id=start(fn,ms,...args);intervals.add(id);return id}
     window.clearInterval=id=>{intervals.delete(id);stop(id)}
@@ -69,6 +70,7 @@ export async function mountHost(page, options={}) {
             usageLimits:enabled?{checkedAt:new Date(checkedAt).toISOString(),windows:[{id:'5h',kind:'session',usedPercent,resetsAt}]}:null}]
           render()
         }
+        window.setProviders=value=>{providers=value;render()}
         window.burst=()=>{
           const before=metrics(),times=[]
           for(let i=0;i<500;i++) {const t=performance.now();render(i);times.push(performance.now()-t)}
@@ -233,7 +235,7 @@ export async function checkLifecycle(page) {
   await page.evaluate(()=>window.refresh(true,31))
   assert.equal(await page.locator('.tm-window strong').first().textContent(),'—')
   await click('Свернуть')
-  await page.evaluate(()=>window.refresh(true,9))
+  await page.evaluate(()=>window.refresh(true,9,false,Date.now()+1000))
   assert.match(await pill.innerText(),/91%/)
   await click('Открыть монитор')
   await page.evaluate(()=>{
@@ -361,7 +363,7 @@ export async function checkRegression(page) {
   }
   await page.evaluate(()=>window.unmountSettings())
   const pill=page.locator('.tm-pill')
-  assert.ok(Math.abs((await pill.boundingBox()).y-4)<1)
+  assert.ok(Math.abs((await pill.boundingBox()).y-58)<1)
   const opener=page.getByRole('button',{name:'\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043c\u043e\u043d\u0438\u0442\u043e\u0440',exact:true})
   for(const key of ['Enter','Space']) {
     await opener.focus(); await page.keyboard.press(key)
@@ -379,4 +381,100 @@ export async function checkRegression(page) {
   assert.ok(await page.locator('.tm-panel footer i').evaluate(el=>getComputedStyle(el).display!=='none'&&el.getBoundingClientRect().width>0))
   await page.evaluate(()=>window.teardown())
   await page.setViewportSize({width:710,height:1100})
+}
+
+export async function checkHotfix(page) {
+  await mountHost(page,{releaseStatus:'pending'})
+  await page.evaluate(()=>{
+    const header=document.createElement('header')
+    header.dataset.chatHeader=''
+    header.style.cssText='position:fixed;top:0;height:52px;width:100%'
+    document.body.appendChild(header)
+    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),position:{x:0,y:4}})
+    window.dispatchEvent(new Event('resize'))
+  })
+  assert.ok((await page.locator('.tm-pill').boundingBox()).y>=58)
+  await page.getByRole('button',{name:'Открыть монитор',exact:true}).click()
+  assert.ok((await page.locator('.tm-panel').boundingBox()).y>=58)
+  assert.ok((await page.getByRole('button',{name:'Настройки',exact:true}).boundingBox()).y>=58)
+  const keyboard=await page.evaluate(()=>{
+    let reached=0
+    window.addEventListener('keydown',()=>reached++)
+    const button=document.querySelector('.tm-panel button')
+    button.focus()
+    const event=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})
+    button.dispatchEvent(event)
+    return {prevented:event.defaultPrevented,reached}
+  })
+  assert.deepEqual(keyboard,{prevented:true,reached:0})
+  await page.getByRole('button',{name:'Открыть монитор',exact:true}).click()
+  const outside=await page.evaluate(()=>{
+    const input=document.body.appendChild(document.createElement('input'))
+    input.focus()
+    const event=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})
+    input.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  assert.equal(outside,false)
+  await page.evaluate(()=>{
+    window.setProviders([{instanceId:'c',driver:'claudeAgent',displayName:'Claude fixture',enabled:true}])
+    window.mockUsage={summary:{buckets:[{day:'2026-12-01',provider:'claude',model:'hidden-model',uncachedInput:100,costUsd:1},{day:'2026-12-02',provider:'codex',model:'visible-model',uncachedInput:5,costUsd:0}]}}
+    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claudeAgent'],checkUpdates:false})
+  })
+  assert.equal(await page.evaluate(()=>window.pendingSignal.aborted),true)
+  await page.getByRole('button',{name:'Расход',exact:true}).click()
+  assert.equal(await page.locator('.tm-model').count(),1)
+  assert.match(await page.locator('.tm-model').innerText(),/visible-model/)
+  assert.equal(await page.locator('.tm-bars div').count(),1)
+  await page.getByRole('button',{name:'Провайдеры',exact:true}).click()
+  assert.doesNotMatch(await page.locator('.tm-tracked').innerText(),/Claude/)
+  await page.evaluate(()=>host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claudeAgent','codex']}))
+  assert.match(await page.locator('.tm-tracked').innerText(),/Все провайдеры скрыты/)
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
+  assert.match(await page.locator('.tm-settings').innerText(),/Claude Code/)
+  await page.evaluate(()=>window.teardown())
+}
+
+
+export async function checkReviewFixes(page) {
+  await mountHost(page,{disableInternals:true,initialStore:{'tracking-v1-test':null},releaseStatus:'pending'})
+  await page.evaluate(()=>window.setProviders([]))
+  assert.equal(await page.locator('.tm-pill').count(),1)
+  await page.evaluate(()=>{
+    document.documentElement.style.fontSize='16px'
+    document.documentElement.style.setProperty('--workspace-topbar-height','3.25rem')
+    window.dispatchEvent(new Event('resize'))
+  })
+  assert.ok((await page.locator('.tm-pill').boundingBox()).y>=58)
+  await page.evaluate(()=>{const el=document.createElement('header');el.dataset.chatHeader='';el.style.cssText='position:fixed;top:0;height:52px;width:100%';document.body.appendChild(el)})
+  await page.evaluate(()=>document.querySelector('[data-chat-header]').style.height='90px')
+  await page.waitForFunction(()=>document.querySelector('.tm-pill').getBoundingClientRect().top>=96)
+  await page.evaluate(()=>{const header=document.querySelector('[data-chat-header]');header.style.boxSizing='content-box';header.style.paddingBlock='20px'})
+  await page.waitForFunction(()=>{const header=document.querySelector('[data-chat-header]');return document.querySelector('.tm-pill').getBoundingClientRect().top>=Math.ceil(header.getBoundingClientRect().bottom)+6})
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('[data-chat-header]')).height),'90px')
+  await page.evaluate(()=>{
+    window.setProviders([{instanceId:'c',driver:'claudeAgent',enabled:true}])
+    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claude'],checkUpdates:false})
+  })
+  await page.getByRole('button',{name:'\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043c\u043e\u043d\u0438\u0442\u043e\u0440',exact:true}).click()
+  await page.getByRole('button',{name:'\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438',exact:true}).click()
+  const checkbox=page.locator('.tm-settings label').filter({hasText:'Claude Code'}).locator('input')
+  assert.equal(await checkbox.count(),1)
+  assert.equal(await checkbox.isChecked(),false)
+  await checkbox.check()
+  assert.deepEqual(await page.evaluate(()=>host.storage.get('prefs-v2').hiddenDrivers),[])
+  await page.evaluate(()=>window.teardown())
+
+  await mountHost(page,{releaseStatus:'pending',fastTimeout:true})
+  await page.waitForFunction(()=>host.storage.get('update-check-v1',null)?.status==='error')
+  const timed=await page.evaluate(()=>({cache:host.storage.get('update-check-v1'),calls:metrics().fetchCalls}))
+  assert.ok(Number.isFinite(timed.cache.checkedAt))
+  assert.equal(timed.cache.latest,null)
+  await page.evaluate(()=>window.setContext({usedPercentage:12}))
+  assert.equal((await page.evaluate(()=>metrics().fetchCalls)),timed.calls)
+  await page.evaluate(()=>window.teardown())
+
+  await mountHost(page,{releaseStatus:'pending',initialStore:{'update-check-v1':{status:'ok',checkedAt:Date.now()+86400000,latest:{version:'9.9.9'}}}})
+  assert.doesNotMatch(await page.locator('body').innerText(),/9\.9\.9/)
+  await page.evaluate(()=>window.teardown())
 }

@@ -1,6 +1,6 @@
 import React from 'react'
 import {Move,RotateCcw} from 'lucide-react'
-import {driverName} from './model.js'
+import {driverName,canonicalDriver} from './model.js'
 import {tr} from './i18n.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 
@@ -11,10 +11,11 @@ export const DEFAULT_PREFS={
 
 export function Visibility({drivers,prefs,setPrefs,lang}) {
   const {hiddenDrivers}=prefs
+  const hidden=new Set(hiddenDrivers.map(canonicalDriver))
   return <div className="tm-visibility" role="group" aria-label={tr(lang).visibleProviders}>
-    {drivers.map(driver=><label key={driver}>
-      <input type="checkbox" checked={!hiddenDrivers.includes(driver)} onChange={e=>setPrefs({
-        hiddenDrivers:e.target.checked?hiddenDrivers.filter(d=>d!==driver):[...hiddenDrivers,driver]
+    {[...new Set(drivers.map(canonicalDriver))].map(driver=><label key={driver}>
+      <input type="checkbox" checked={!hidden.has(driver)} onChange={e=>setPrefs({
+        hiddenDrivers:e.target.checked?hiddenDrivers.filter(d=>canonicalDriver(d)!==driver):[...hidden,driver]
       })}/>
       <ProviderIcon driver={driver} size={14}/>{driverName(driver)}
     </label>)}

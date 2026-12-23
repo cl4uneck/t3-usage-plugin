@@ -6,7 +6,7 @@ import {driverName,windowLabel} from './model.js'
 import {tr} from './i18n.js'
 import {countdown} from './Overview.jsx'
 
-export function Providers({rows,now,lang='en'}) {
+export function Providers({rows,now,lang='en',allHidden=false}) {
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const states={enabled:local('Включён','Enabled','已启用'),disabled:local('Отключён','Disabled','已禁用'),missing:local('Нет в списке T3','Missing from T3','未在 T3 中列出')}
@@ -20,7 +20,7 @@ export function Providers({rows,now,lang='en'}) {
       <span>{local('Аккаунтов','Accounts','账户')} · {shown.length}</span>
     </div>
     <div className="tm-list tm-tracked">
-      {!shown.length&&<section>{local('Нет аккаунтов в этой категории','No accounts in this category','此类别没有账户')}</section>}
+      {!shown.length&&<section>{allHidden?local('Все провайдеры скрыты в настройках.','All providers are hidden in Settings.','所有提供商均已在设置中隐藏。'):local('Нет аккаунтов в этой категории','No accounts in this category','此类别没有账户')}</section>}
       {shown.map(r=><section key={r.driver+':'+r.id}>
         <header><strong>{driverName(r.driver)}</strong><em title={r.name}>{r.name}</em>
           <span className={r.status}>{states[r.status]}</span></header>

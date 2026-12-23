@@ -1,10 +1,10 @@
 # T3 Usage Monitor
 
-**v0.2.1** · [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
+**v0.2.2** · [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
 See how much quota you have left and when it resets without leaving your T3 Code chat. Click anywhere on the slimmer bar at the top of chat to compare accounts, check usage forecasts and explore token history.
 
-## Features (v0.2.1)
+## Features (v0.2.2)
 
 - See provider icons, quota periods and context usage at a glance. Hover for reset times or expand the bar to see providers behind the `+N` count.
 - Switch between used and remaining quota, filter by account and review token usage over 24 hours or 7, 30 or 90 days.
@@ -47,9 +47,9 @@ Use **Check for updates** in T3 Code to update a GitHub installation.
 
 | Platform | Command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\t3-usage-monitor-v0.2.1.zip` |
-| Linux | `sha256sum t3-usage-monitor-v0.2.1.zip` |
-| macOS | `shasum -a 256 t3-usage-monitor-v0.2.1.zip` |
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\t3-usage-monitor-v0.2.2.zip` |
+| Linux | `sha256sum t3-usage-monitor-v0.2.2.zip` |
+| macOS | `shasum -a 256 t3-usage-monitor-v0.2.2.zip` |
 
 ### Roll back or disable
 
