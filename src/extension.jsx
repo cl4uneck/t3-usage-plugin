@@ -3,14 +3,15 @@ import {Monitor} from './Monitor.jsx'
 import {tr} from './i18n.js'
 import {useProfilePrefs,detectCapabilities,LiveHistory,useClock,useTracking,useHostLang,useHostTheme,useUpdateCheck,openExtensionSettings} from './host.jsx'
 
-const currentVersion=(typeof host !== 'undefined' && host?.manifest?.version) || '0.2.0'
+const currentVersion=(typeof host !== 'undefined' && host?.manifest?.version) || '0.2.1'
 
 const Live=memo(function Live({environmentId,providers,model,providerInstanceId,childrenCount,usedTokens,maxTokens,usedPercentage}) {
   const [range,setRange]=useState('24h')
   const [prefs,setPrefs]=useProfilePrefs()
   const now=useClock(prefs.pollIntervalMs)
   const {rows:tracked,sourceScope,observedNow}=useTracking(environmentId,providers,now)
-  const lang=useHostLang()
+  const hostLang=useHostLang()
+  const lang=prefs.lang==='auto'?hostLang:prefs.lang
   const theme=useHostTheme()
   const updateInfo=useUpdateCheck({enabled:prefs.checkUpdates,currentVersion,now,dismissedUpdate:prefs.dismissedUpdate})
   const capabilities=detectCapabilities()
@@ -45,7 +46,8 @@ const updateInstructions={
 
 function ExtensionSettingsCard() {
   const [prefs,setPrefs]=useProfilePrefs()
-  const lang=useHostLang()
+  const hostLang=useHostLang()
+  const lang=prefs.lang==='auto'?hostLang:prefs.lang
   const theme=useHostTheme()
   const t=tr(lang)
   const updateInfo=useUpdateCheck({enabled:prefs.checkUpdates,currentVersion,now:Date.now()})
@@ -58,6 +60,12 @@ function ExtensionSettingsCard() {
       {updateInfo&&<p>{updateInstructions[lang]}</p>}
       <label>{t.checkUpdates}
         <input type="checkbox" checked={prefs.checkUpdates} onChange={e=>setPrefs({checkUpdates:e.target.checked})}/>
+      </label>
+      <label>{t.language}
+        <select value={prefs.lang} onChange={e=>setPrefs({lang:e.target.value})}>
+          <option value="en">English</option><option value="ru">Русский</option><option value="zh">中文</option>
+          <option value="auto">{lang==='ru'?'Авто (T3)':lang==='zh'?'自动 (T3)':'Auto (T3)'}</option>
+        </select>
       </label>
       <label>{t.pollInterval}
         <select value={prefs.pollIntervalMs} onChange={e=>setPrefs({pollIntervalMs:Number(e.target.value)})}>
@@ -87,5 +95,5 @@ if(typeof host!=='undefined'&&typeof host.register==='function')
     <Live key={state.environmentId} environmentId={state.environmentId} providers={state.providers}
       model={state.model} providerInstanceId={state.providerInstanceId}
       childrenCount={Array.isArray(state.subagents)?state.subagents.length:null}
-      usedTokens={state.context?.usedTokens} maxTokens={state.context?.maxTokens}
+      usedTokens={state.context?.usedTokens ?? state.context?.tokensUsed} maxTokens={state.context?.maxTokens ?? state.context?.contextWindow ?? state.context?.totalTokens}
       usedPercentage={state.context?.usedPercentage}/>)

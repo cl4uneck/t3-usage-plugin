@@ -35,7 +35,7 @@ function usePlacement(shell,position,setPrefs,dragMode) {
   useLayoutEffect(()=>{
     const element=shell.current
     const place=()=>{
-      const {x,y}=constrain(draft??position??{x:0,y:10},screen,element)
+      const {x,y}=constrain(draft??position??{x:0,y:4},screen,element)
       element.style.setProperty('--tm-x',x+'px')
       element.style.setProperty('--tm-y',y+'px')
     }
@@ -71,7 +71,7 @@ function usePlacement(shell,position,setPrefs,dragMode) {
   return {handlers,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
 }
 
-function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}) {
+function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}) {
   const t=tr(lang)
   const overflow=items.length-maxVisible
   function tooltip(item) {
@@ -81,28 +81,28 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,o
       '\n'+t.resetAt+': '+formatResetTime(w.reset,lang,now)+' ('+countdown(w.reset-now,lang)+')'
     ),item.stale?t.noData:''].join('\n').trim()
   }
-  return <div hidden={!compact} className={compact?'tm-pill tm-bar':undefined}>
+  return <div hidden={!compact} className={compact?'tm-pill tm-bar':undefined} onClick={compact&&!dragMode?show:undefined}>
     {items.slice(0,maxVisible).map(item=><button className="tm-chip" key={item.driver} title={tooltip(item)}
-      aria-label={item.name+' · '+(isUsed?t.used:t.remaining)+' '+(item.windows.map(w=>w.shortLabel+' '+pct(w.value)).join(', ')||t.noData)} onClick={show}>
+      aria-label={item.name+' · '+(isUsed?t.used:t.remaining)+' '+(item.windows.map(w=>w.shortLabel+' '+pct(w.value)).join(', ')||t.noData)} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>
       <ProviderIcon driver={item.driver} size={14}/>
       {item.stale||!item.windows.length?'—':item.windows.map(w=><strong key={w.key} className={tone(w.remaining)}>{w.shortLabel} {pct(w.value)}</strong>)}
     </button>)}
-    {!items.length&&<button className="tm-chip" onClick={show}><Activity size={14}/>{t.tabs.quotas}</button>}
-    {overflow>0&&<button className="tm-more" aria-label={t.tabs.providers+' +'+overflow} onClick={show}>+{overflow}</button>}
+    {!items.length&&<button className="tm-chip" onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><Activity size={14}/>{t.tabs.quotas}</button>}
+    {overflow>0&&<button className="tm-more" aria-label={t.tabs.providers+' +'+overflow} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>+{overflow}</button>}
     {context!==null&&<span className="tm-context" title={tokenTitle}>{t.context} {pct(context)}</span>}
     {updateInfo&&<div className="tm-update">
       <button className="tm-update-btn" title={t.updateAvailable+': v'+updateInfo.version+' — '+t.openT3Settings}
-        onClick={()=>onOpenSettings()}>↑ v{updateInfo.version}</button>
+        onClick={e=>{e.stopPropagation();onOpenSettings()}}>↑ v{updateInfo.version}</button>
       <button className="tm-update-dismiss" aria-label={t.dismiss} title={t.dismiss}
         onClick={e=>{e.stopPropagation();onDismissUpdate(updateInfo.version)}}>×</button>
     </div>}
-    <button ref={openBtnRef} aria-label={t.open} title={t.open} onClick={show}><ChevronDown size={16}/></button>
+    <button ref={openBtnRef} aria-label={t.open} title={t.open} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><ChevronDown size={16}/></button>
   </div>
 }
 
 export function Monitor({data,now,HistoryView=History,example=false,initialOpen=false,range,setRange,used,setUsed,
-  prefs=DEFAULT_PREFS,setPrefs=noop,lang='ru',theme='dark',updateInfo=null,onOpenSettings=noop,
-  onDismissUpdate=noop,currentVersion='0.2.0',capabilities=null}) {
+  prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,onOpenSettings=noop,
+  onDismissUpdate=noop,currentVersion='0.2.1',capabilities=null}) {
   const [open,expand]=useState(initialOpen)
   const [settings,configure]=useState(false)
   const [dragMode,drag]=useState(false)
@@ -127,8 +127,12 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   const account=visible.some(r=>r.id===accountId)?accountId:'all'
   const selected=visible.filter(r=>filter==='current'?r===current:account==='all'||r.id===account)
   const ctx=data.context
-  const context=Number.isFinite(ctx?.usedPercentage)?clamp(ctx.usedPercentage):ctx?.maxTokens>0&&Number.isFinite(ctx.usedTokens)?clamp(ctx.usedTokens*100/ctx.maxTokens):null
-  const tokenTitle=[ctx?.usedTokens,ctx?.maxTokens].map(n=>Number.isFinite(n)?n.toLocaleString(lang):'—').join(' / ')
+  const usedTokens=ctx?.usedTokens??ctx?.tokensUsed, maxTokens=ctx?.maxTokens??ctx?.contextWindow??ctx?.totalTokens
+  const validUsed=Number.isFinite(usedTokens)&&usedTokens>=0, validMax=Number.isFinite(maxTokens)&&maxTokens>0
+  const context=Number.isFinite(ctx?.usedPercentage)?clamp(ctx.usedPercentage):validUsed&&validMax?clamp(usedTokens*100/maxTokens):null
+  const tokenTitle=[validUsed?usedTokens:null,validMax?maxTokens:null].map(n=>n!==null?n.toLocaleString(lang):'\u2014').join(' / ')
+  const compactTokens=new Intl.NumberFormat(lang,{notation:'compact',maximumFractionDigits:1})
+  const tokenSummary=validUsed&&validMax?compactTokens.format(usedTokens)+' / '+compactTokens.format(maxTokens):null
   const restoreFocusOnClose=useRef(true)
   const close=(restoreFocus=true)=>{
     restoreFocusOnClose.current=restoreFocus
@@ -194,7 +198,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
     </div>}
     {/* Keep the original trigger mounted while the panel is open. */}
     <Bar items={providerBarItems(rows,mergedPrefs.hiddenDrivers,isUsed,lang)}
-      {...{rows,maxVisible,now,lang,isUsed,context,tokenTitle,compact,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}}/>
+      {...{rows,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}}/>
     {!compact&&<div className="tm-panel" role="region" aria-label={local('Монитор T3','T3 Monitor','T3 监视器')}>
       <div className="tm-top"><div className="tm-logo"><Activity size={21} strokeWidth={2.4}/></div>
         <h2>{settings?t.settings:'Usage Monitor'}</h2><span className="tm-tag">{example?t.demo:t.t3}</span>
@@ -227,7 +231,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
         </main>
       </>}
       <footer><div><span className="tm-dot"/>{example?(data.demoLabel??t.demo):local('Данные T3','T3 data','T3 数据')}</div>
-        <div title={tokenTitle}>{t.context} <i><b style={{width:(context??0)+'%'}}/></i>{context===null?'—':pct(context)}</div></footer>
+        <div title={tokenTitle}>{t.context} <i><b style={{width:(context??0)+'%'}}/></i>{tokenSummary?tokenSummary+' ('+(context===null?'\u2014':pct(context))+')':context===null?'\u2014':pct(context)}</div></footer>
     </div>}
   </div>
 }

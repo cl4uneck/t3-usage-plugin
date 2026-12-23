@@ -16,6 +16,7 @@ const useUsage=typeof agent?.useUsage==='function'?agent.useUsage.bind(agent):()
 
 export const DEFAULT_PREFS={
   hiddenDrivers:[],
+  lang:'en',
   size:'md',
   opacity:100,
   position:null,
@@ -32,6 +33,7 @@ export function normalizePrefs(raw) {
   const pos=r.position
   const num=v=>typeof v==='number'&&Number.isFinite(v)
   return {
+    lang:['en','ru','zh','auto'].includes(r.lang)?r.lang:'en',
     hiddenDrivers:Array.isArray(r.hiddenDrivers)?[...new Set(r.hiddenDrivers.filter(x=>typeof x==='string'))]:[],
     size:['sm','md','lg'].includes(r.size)?r.size:'md',
     opacity:Math.round(clamp(r.opacity,50,100,100)),
@@ -81,7 +83,7 @@ function readLang() {
   if(attr) return normalizeLang(attr)
   let v
   try { const h=getHost(); if(typeof h?.lang==='function') v=h.lang() } catch { v=undefined }
-  return normalizeLang(v||'ru')
+  return normalizeLang(v)
 }
 
 export function useHostLang() {

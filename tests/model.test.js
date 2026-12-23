@@ -1,7 +1,7 @@
-import {forecast,sample} from '../src/forecast.js'
+﻿import {forecast,sample} from '../src/forecast.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {minute as m,accounts,compactQuota,duration,suggest,tone,totals,shortWindowLabel,formatResetTime,providerBarItems} from '../src/model.js'
+import {minute as m,accounts,compactQuota,duration,suggest,tone,totals,shortWindowLabel,windowLabel,formatResetTime,providerBarItems} from '../src/model.js'
 import {demo} from '../src/demo.js'
 
 const now=Date.UTC(2026,11,16,12)
@@ -44,7 +44,7 @@ test('forecast compares time to depletion with reset, rejects stale readings',()
 })
 test('usage excludes duplicate reasoning and maintains pricing flag',()=>{
   assert.deepEqual(totals([{uncachedInput:2,output:6,reasoning:3,cacheRead:7,cacheWrite:1,costUsd:1,unpriced:true}]),
-    {tokens:16,cache:8,input:2,output:6,cost:1,unpriced:true})
+    {tokens:16,cache:8,input:2,output:6,cost:1,priced:true,unpriced:true})
 })
 test('compact quota follows the chat model and never guesses a shared pool',()=>{
   const row=accounts(data.providers,now)[2]
@@ -101,4 +101,38 @@ test('provider bar includes enabled providers, filters hidden and unavailable ro
   assert.deepEqual(items[0].windows.map(w=>w.value),[40,60])
   assert.deepEqual(items[1].windows.map(w=>w.shortLabel),['1h'])
   for(const item of items.slice(2)) { assert.equal(item.stale,true); assert.deepEqual(item.windows,[]) }
+})
+
+test('partial pricing preserves known costs and identifies missing prices',()=>{
+  const partial=totals([{costUsd:693.34,unpricedRecords:1},{costUsd:null}])
+  assert.equal(partial.cost,693.34)
+  assert.equal(partial.priced,true)
+  assert.equal(partial.unpriced,true)
+  assert.equal(totals([{costUsd:null}]).priced,false)
+})
+
+for (const [name,buckets,expected] of [
+  ['missing', [{costUsd:5},{}], [5,true,true]],
+  ['negative mixed', [{costUsd:5},{costUsd:-2}], [5,true,true]],
+  ['negative only', [{costUsd:-1}], [0,false,true]],
+  ['zero and null', [{costUsd:0},{costUsd:null}], [0,true,true]],
+  ['zero', [{costUsd:0}], [0,true,false]],
+  ['unpriced records', [{costUsd:5,unpricedRecords:1}], [5,true,true]],
+  ['unpriced flag', [{costUsd:5,unpriced:true}], [5,true,true]],
+  ['NaN', [{costUsd:NaN}], [0,false,true]]
+]) test('pricing: '+name,()=>{
+  const {cost,priced,unpriced}=totals(buckets)
+  assert.deepEqual([cost,priced,unpriced],expected)
+})
+
+test('account labels are neutral and localized at display time',()=>{
+  const windows=accounts(demo(now,'24h').providers,now).flatMap(row=>row.groups.flatMap(group=>group.windows))
+  const five=windows.find(w=>w.label==='5h')
+  const weekly=windows.find(w=>w.label==='7d')
+  assert.ok(five && weekly)
+  assert.equal(windowLabel(five,'ru'),'5 часов')
+  assert.equal(windowLabel(weekly,'ru'),'7 дней')
+  assert.equal(windowLabel(five,'en'),'5h')
+  assert.equal(windowLabel(weekly,'zh'),'7d')
+  assert.equal(windowLabel({label:'custom'},'ru'),'custom')
 })

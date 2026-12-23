@@ -1,4 +1,4 @@
-import {mountHost,checkLifecycle,checkBurst,checkHostResilience,checkUpdates} from '../tests/host.mjs'
+import {mountHost,checkLifecycle,checkBurst,checkHostResilience,checkUpdates,checkPartialCosts,checkRegression} from '../tests/host.mjs'
 import {chromium} from 'playwright-core'
 import {mkdir,readFile} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
@@ -19,6 +19,11 @@ try {
     await fit()
     await page.locator('.tm-panel,.tm-pill').screenshot({path:'docs/screenshots/'+name+'.png',omitBackground:true})
   }
+  assert.equal(await page.getByRole('button',{name:'Settings',exact:true}).count(),1)
+  await click('Settings')
+  await page.getByLabel('Language').selectOption('ru')
+  await page.locator('.tm-settings select').first().selectOption('en')
+  await click('Close')
   await photo('quotas')
   await page.getByLabel('Provider',{exact:true}).selectOption('antigravity')
   await click('Used')
@@ -32,6 +37,7 @@ try {
   await page.getByLabel('Provider',{exact:true}).selectOption('current')
   assert.equal(await page.locator('select option:checked').innerText(),'Chat provider')
   await page.getByLabel('Provider',{exact:true}).selectOption('all')
+  assert.equal(await page.locator('.tm-yaxis span').count(),3)
   assert.equal(await page.locator('.tm-bars').evaluate(el=>getComputedStyle(el).alignItems),'end')
   await page.mouse.move(0,0)
   await photo('history')
@@ -39,6 +45,7 @@ try {
     await click(days+' d')
     assert.equal(await page.locator('.tm-bars div').count(),days)
   }
+  await click('24 h')
   await click('Agents')
   await page.mouse.move(0,0)
   assert.equal(await page.locator('.tm-agent').first().evaluate(el=>getComputedStyle(el).display),'grid')
@@ -57,6 +64,17 @@ try {
     await fit()
     await click('Usage')
     await fit()
+    const axis=await page.locator('.tm-chart').evaluate(chart=>{
+      const plot=chart.querySelector('.tm-bars').getBoundingClientRect()
+      const labels=[...chart.querySelectorAll('.tm-xaxis small')].filter(el=>getComputedStyle(el).display!=='none').map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right}}).sort((a,b)=>a.left-b.left)
+      return {left:plot.left,right:plot.right,labels}
+    })
+    assert.ok(axis.labels.length>0,`missing 24h labels at ${width}px`)
+    for(const [i,label] of axis.labels.entries()) {
+      assert.ok(label.left>=axis.left && label.right<=axis.right,`24h label clipped at ${width}px`)
+      if(i) assert.ok(label.left>=axis.labels[i-1].right+4,`24h labels overlap at ${width}px`)
+    }
+    assert.ok(await page.locator('.tm-model').evaluateAll(rows=>rows.every(el=>el.scrollWidth<=el.clientWidth)))
     await click('Quotas')
     await fit()
     await click('Collapse')
@@ -88,6 +106,8 @@ try {
   await page.evaluate(()=>window.teardown())
   await checkHostResilience(page)
   await checkUpdates(page)
+  await checkPartialCosts(page)
+  await checkRegression(page)
   assert.deepEqual(errors,[])
   console.log('5 PNGs, filters, percentages, ranges, narrow layout, collapse and host transitions OK')
 } finally { await browser.close() }

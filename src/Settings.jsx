@@ -5,7 +5,7 @@ import {tr} from './i18n.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 
 export const DEFAULT_PREFS={
-  hiddenDrivers:[],size:'md',opacity:100,position:null,pollIntervalMs:30000,
+  hiddenDrivers:[],lang:'en',size:'md',opacity:100,position:null,pollIntervalMs:30000,
   checkUpdates:true,dismissedUpdate:null,showUsed:false
 }
 
@@ -34,6 +34,12 @@ export function Settings({drivers,prefs,setPrefs,lang,currentVersion,onOpenSetti
           onClick={()=>setPrefs({size})}>{[t.sizeS,t.sizeM,t.sizeL][i]}</button>)}
       </div>
     </div>
+    <label>{t.language}
+      <select value={prefs.lang} onChange={e=>setPrefs({lang:e.target.value})}>
+        <option value="en">English</option><option value="ru">Русский</option><option value="zh">中文</option>
+        <option value="auto">{lang==='ru'?'Авто (T3)':lang==='zh'?'自动 (T3)':'Auto (T3)'}</option>
+      </select>
+    </label>
     <label>{t.opacity} {prefs.opacity}%
       <input aria-label={t.opacity} type="range" min="50" max="100" step="5" value={prefs.opacity}
         onChange={e=>setPrefs({opacity:Number(e.target.value)})}/>

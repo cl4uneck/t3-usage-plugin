@@ -3,7 +3,7 @@ import {Bot,Waypoints} from 'lucide-react'
 import {tr} from './i18n.js'
 import {compact as ruCompact,palette} from './format.js'
 
-export function Agents({agents,childrenCount,lang='ru'}) {
+export function Agents({agents,childrenCount,lang='en'}) {
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const num=n=>n.toLocaleString(lang)

@@ -1,6 +1,6 @@
 import React from 'react'
 import {Clock3,Hourglass,Sparkles,Sun,Waypoints} from 'lucide-react'
-import {driverName,duration,suggest,tone,formatResetTime,shortWindowLabel} from './model.js'
+import {driverName,duration,suggest,tone,formatResetTime,windowLabel} from './model.js'
 import {pct} from './format.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 import {tr} from './i18n.js'
@@ -24,13 +24,13 @@ function Quota({win,used,now,lang}) {
   const remaining=100-win.used
   const v=used?win.used:remaining
   return <div title={title} className={'tm-window '+(win.stale?'stale':tone(remaining))}>
-    <span>{lang==='ru'?win.label:shortWindowLabel(win,lang)}</span><i><b style={{width:(win.stale?0:v)+'%'}}/></i>
+    <span>{windowLabel(win,lang)}</span><i><b style={{width:(win.stale?0:v)+'%'}}/></i>
     <strong>{win.stale?'—':pct(v)}</strong>
     <small title={title}><Clock3 size={12}/>{win.stale?(lang==='ru'?'Обновить':tr(lang).retry):time}</small>
   </div>
 }
 
-export function Overview({rows,now,used,lang='ru',allHidden=false}) {
+export function Overview({rows,now,used,lang='en',allHidden=false}) {
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const compare=(a,b)=>deadline(a,now)-deadline(b,now)||b.used-a.used
   const sections=rows.map(row=>{

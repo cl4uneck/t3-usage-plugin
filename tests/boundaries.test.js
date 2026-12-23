@@ -25,5 +25,11 @@ test('only T3 adapters access host APIs, no send or network operations',()=>{
   for(const url of urls) assert.equal(new URL(url).origin+new URL(url).pathname,'https://api.github.com/repos/cl4uneck/t3-usage-plugin/releases')
 })
 test('built web bundle excludes demonstration data',()=>{
-  if(existsSync('dist/web.js')) assert.equal(/Sample data|Coordinator|Code review|Studio/.test(read('dist/web.js')),false,'demo marker in dist/web.js')
+  if(existsSync('dist/web.js')) assert.equal(/Демонстрационные данные|Оркестратор|Проверка кода|Studio/.test(read('dist/web.js')),false,'demo marker in dist/web.js')
+})
+
+test('compact bar opts out of Electron dragging and uses a slim layout',()=>{
+  const css=read('src/styles.css')
+  assert.match(css,/\.tm-panel,\.tm-bar,\.tm-drag-bar[^\{]+\{-webkit-app-region:no-drag;app-region:no-drag\}/)
+  assert.match(css,/\.tm-bar \{padding:2px 4px;gap:2px/)
 })

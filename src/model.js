@@ -24,7 +24,7 @@ export function accounts(providers, now) {
       const reset=Date.parse(w.resetsAt)
       const checked=Date.parse(limits.checkedAt)
       const stale=(Number.isFinite(checked)&&now-checked>30*minute) || !!limits.error || limits.status==='error' || (Number.isFinite(reset)&&reset<=now)
-      const label=w.kind==='weekly'?'7 дней':w.windowDurationMins===300 || /-5h$/.test(key)?'5 часов':w.label||key
+      const label=w.kind==='weekly'?'7d':w.windowDurationMins===300 || /-5h$/.test(key)?'5h':w.label||key
       if (!groups.has(name)) groups.set(name,[])
       groups.get(name).push({key,label,used:clamp(w.usedPercent),reset,checked,stale,kind:w.kind,windowDurationMins:w.windowDurationMins})
     }
@@ -58,14 +58,15 @@ export function suggest(rows) {
 export const tokens=b=>['uncachedInput','cacheRead','cacheWrite','output'].reduce((s,k)=>s+(b[k]||0),0)
 export function totals(buckets) {
   const sum=k=>buckets.reduce((v,b)=>v+(Number.isFinite(b[k])?b[k]:0),0)
+  const valid=b=>Number.isFinite(b.costUsd)&&b.costUsd>=0
   return {tokens:buckets.reduce((v,b)=>v+tokens(b),0), input:sum('uncachedInput'),output:sum('output'),
-    cache:sum('cacheRead')+sum('cacheWrite'),cost:sum('costUsd'),unpriced:buckets.some(b=>b.unpriced===true||b.costUsd===null||(b.costUsd!==undefined&&!Number.isFinite(b.costUsd)))}
+    cache:sum('cacheRead')+sum('cacheWrite'),cost:buckets.reduce((v,b)=>v+(valid(b)?b.costUsd:0),0),priced:buckets.some(valid),unpriced:buckets.some(b=>b.unpriced===true||(Number.isFinite(b.unpricedRecords)&&b.unpricedRecords>0)||!valid(b))}
 }
 
 const isWeekly = w => w?.kind === 'weekly' || /-weekly$/.test(String(w?.key ?? '')) || w?.label === '7 дней'
 const isFiveHour = w => /-5h$/.test(String(w?.key ?? '')) || w?.label === '5 часов' || w?.windowDurationMins === 300
 
-export function shortWindowLabel(win, lang = 'ru') {
+export function shortWindowLabel(win, lang = 'en') {
   const ru = lang === 'ru'
   if (!win) return ''
   const m = win.windowDurationMins
@@ -80,7 +81,13 @@ export function shortWindowLabel(win, lang = 'ru') {
   return win.label || win.key
 }
 
-export function formatResetTime(resetMs, lang = 'ru', now = Date.now()) {
+export function windowLabel(win, lang = 'en') {
+  if (lang === 'ru' && isFiveHour(win)) return '5 часов'
+  if (lang === 'ru' && isWeekly(win)) return '7 дней'
+  return shortWindowLabel(win, lang)
+}
+
+export function formatResetTime(resetMs, lang = 'en', now = Date.now()) {
   if (!Number.isFinite(resetMs)) return '—'
   const d = new Date(resetMs)
   const p = n => String(n).padStart(2, '0')
@@ -92,7 +99,7 @@ export function formatResetTime(resetMs, lang = 'ru', now = Date.now()) {
   return day + ' ' + hm
 }
 
-export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 'ru') {
+export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 'en') {
   const hidden = new Set(Array.isArray(hiddenDrivers) ? hiddenDrivers : [])
   const byDriver = new Map()
   for (const r of Array.isArray(rows) ? rows : []) {

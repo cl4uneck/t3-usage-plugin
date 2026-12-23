@@ -1,16 +1,18 @@
 # T3 Usage Monitor
 
-**v0.2.0** · [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
+**v0.2.1** · [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
-See how much quota you have left and when it resets without leaving your T3 Code chat. Expand the bar to compare accounts, check usage forecasts and explore token history.
+See how much quota you have left and when it resets without leaving your T3 Code chat. Click anywhere on the slimmer bar at the top of chat to compare accounts, check usage forecasts and explore token history.
 
-## Features (v0.2.0)
+## Features (v0.2.1)
 
 - See provider icons, quota periods and context usage at a glance. Hover for reset times or expand the bar to see providers behind the `+N` count.
 - Switch between used and remaining quota, filter by account and review token usage over 24 hours or 7, 30 or 90 days.
+- Track context usage in the panel footer with a progress bar and token counts.
+- Read token totals against the labeled Y-axis in **Usage**. Check estimated API costs overall and by model. A `~$...` amount covers only the records with known prices.
 - Check provider status and available subagent information. Detail depends on what T3 Code reports.
 - Hide providers without changing your chat model. In Settings, adjust the polling interval, size and opacity, or enable drag mode to move the bar. Reset its position at any time.
-- Follow the light or dark theme in English, Russian or Chinese. Press Escape or click outside to collapse the panel.
+- The panel follows your theme and opens in English by default. Choose English, Russian or Chinese in the panel’s **Settings**. Press Escape or click outside to collapse the panel.
 - Get an optional update badge and dismiss it for a specific version.
 
 Designed for T3 Code Extensions 0.1.16 (API 8). The monitor stays inside T3 Code because API 8 does not support a separate window.
@@ -45,9 +47,9 @@ Use **Check for updates** in T3 Code to update a GitHub installation.
 
 | Platform | Command |
 | --- | --- |
-| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\t3-usage-monitor-v0.2.0.zip` |
-| Linux | `sha256sum t3-usage-monitor-v0.2.0.zip` |
-| macOS | `shasum -a 256 t3-usage-monitor-v0.2.0.zip` |
+| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\t3-usage-monitor-v0.2.1.zip` |
+| Linux | `sha256sum t3-usage-monitor-v0.2.1.zip` |
+| macOS | `shasum -a 256 t3-usage-monitor-v0.2.1.zip` |
 
 ### Roll back or disable
 

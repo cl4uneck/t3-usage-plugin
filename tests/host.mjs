@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'
+﻿import assert from 'node:assert/strict'
 import {buildSync} from 'esbuild'
 
 export async function mountHost(page, options={}) {
@@ -9,8 +9,12 @@ export async function mountHost(page, options={}) {
     const container=document.body.appendChild(document.createElement('div'))
     let root,Component,providers=[],writes=0,reads=0,history=0,subscriptions=0,openSettingsCalls=0,fetchCalls=0
     let releaseStatus=options.releaseStatus??200,releasePayload=options.releasePayload??[]
-    let registeredSettings,openSettingsCardOpened=false
+    let registeredSettings,settingsRoot,openSettingsCardOpened=false
+    let context={usedPercentage:16.3,usedTokens:163000,maxTokens:1000000}
     const disposers=[]
+    window.mountSettings=()=>{const node=document.body.appendChild(document.createElement('div'));node.id='settings-card';settingsRoot=createRoot(node);flushSync(()=>settingsRoot.render(React.createElement(registeredSettings)))}
+    window.unmountSettings=()=>{flushSync(()=>settingsRoot.unmount());document.getElementById('settings-card').remove()}
+    window.setContext=value=>{context=value;render()}
     window.disposeHost=()=>{for(const dispose of disposers.splice(0)) dispose()}
     const intervals=new Set(),store=new Map(),listeners=new Map()
     const start=window.setInterval.bind(window),stop=window.clearInterval.bind(window)
@@ -47,10 +51,10 @@ export async function mountHost(page, options={}) {
       history++
       if(window.failUsage) throw new Error('synthetic history fault')
       React.useEffect(()=>{subscriptions++;return ()=>{subscriptions--}},[])
-      return {status:'unavailable'}
+      return window.mockUsage??{status:'unavailable'}
     }}
     const t3={atoms:{environments:{providersByEnvironmentAtom:{}}},useAtom:()=>{reads++;return new Map([['test',providers]])}}
-    window.host={React,manifest:{id:'t3-usage-monitor',version:'0.2.0',apiVersion:8},storage,
+    window.host={React,manifest:{id:'t3-usage-monitor',version:'0.2.1',apiVersion:8},storage,
       settings:Component=>{registeredSettings=Component},
       onDispose:fn=>{disposers.push(fn)},
       openSettings:()=>{openSettingsCalls++;openSettingsCardOpened=!!registeredSettings},lang:()=>window.currentLang,
@@ -78,7 +82,7 @@ export async function mountHost(page, options={}) {
     function render(i=0,embedded=false) {
       flushSync(()=>root.render(React.createElement(Component,{
         environmentId:'test',providerInstanceId:'A',providers,model:'fixture-model',embedded,
-        working:i%2===0,runStatus:String(i),context:{usedPercentage:21}
+        working:i%2===0,runStatus:String(i),context
       })))
     }
   },options)
@@ -87,6 +91,19 @@ export async function mountHost(page, options={}) {
   await page.locator('.tm-pill').waitFor()
   await page.waitForFunction(()=>metrics().fetchCalls>0)
   if(options.releaseStatus!=='pending') await page.waitForFunction(()=>host.storage.get('update-check-v1',null)!==null)
+  assert.match(await page.locator('.tm-context').innerText(),/Context/)
+  await page.locator('.tm-context').click()
+  assert.equal(await page.locator('.tm-panel').count(),1)
+  assert.match(await page.locator('.tm-panel footer').innerText(),/163K \/ 1M \(16\.3%\)/)
+  assert.equal(await page.locator('.tm-panel footer i').isVisible(),true)
+  await page.getByRole('button',{name:'Settings',exact:true}).click()
+  await page.getByLabel('Language').selectOption('ru')
+  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').lang),'ru')
+  await page.getByRole('button',{name:'\u0417\u0430\u043a\u0440\u044b\u0442\u044c',exact:true}).click()
+  assert.equal(await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).count(),1)
+  await page.getByRole('button',{name:'\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c',exact:true}).click()
+  assert.equal(await page.locator('.tm-pill').evaluate(el=>getComputedStyle(el).webkitAppRegion),'no-drag')
+  assert.ok((await page.locator('.tm-pill').boundingBox()).height<40)
 }
 
 export async function checkBurst(page,label) {
@@ -114,8 +131,9 @@ export async function checkLifecycle(page) {
   const opened=await page.evaluate(()=>metrics())
   assert.equal(opened.openSettingsCalls,1)
   assert.equal(opened.openSettingsCardOpened,true)
-  await click('Скрыть')
-  await click('Открыть монитор')
+  await click('\u0421\u043a\u0440\u044b\u0442\u044c')
+  assert.equal(await page.locator('.tm-panel').count(),0)
+  await pill.click({position:{x:2,y:2}})
   await checkBurst(page,'quotas')
   const driver=page.getByLabel('Провайдер',{exact:true}),account=page.getByLabel('Аккаунт',{exact:true})
   for(const opener of [pill.locator('.tm-chip'),pill.getByRole('button',{name:'Открыть монитор'})]) {
@@ -183,7 +201,7 @@ export async function checkLifecycle(page) {
   await click('Открыть монитор')
   await click('Настройки')
   await provider.check()
-  await page.locator('.tm-settings select').selectOption('120000')
+  await page.getByLabel('\u0418\u043d\u0442\u0435\u0440\u0432\u0430\u043b \u043e\u043f\u0440\u043e\u0441\u0430').selectOption('120000')
   assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').pollIntervalMs),120000)
   await page.keyboard.press('Escape')
   await page.locator('.tm-tools').waitFor()
@@ -292,4 +310,73 @@ export async function checkUpdates(page) {
     assert.equal((await page.evaluate(()=>metrics())).fetchCalls,1)
     await page.evaluate(()=>window.teardown())
   }
+}
+
+export async function checkPartialCosts(page) {
+  await mountHost(page)
+  await page.evaluate(()=>{window.mockUsage={summary:{buckets:[
+    {day:'2026-12-01',provider:'codex',model:'fixture',uncachedInput:1000,costUsd:693.34,unpricedRecords:1},
+    {day:'2026-12-02',provider:'codex',model:'fixture',uncachedInput:50,costUsd:null}
+  ]}}})
+  await page.locator('.tm-pill').click()
+  await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
+  assert.match(await page.locator('.tm-metrics').innerText(),/~\$693\.34/)
+  assert.match(await page.locator('.tm-model').innerText(),/~\$693\.34/)
+  const ticks=page.locator('.tm-yaxis span')
+  assert.deepEqual(await ticks.allTextContents(),['1 \u0442\u044b\u0441.','500','0'])
+  const geometry=await page.locator('.tm-chart-plot').evaluate(el=>{
+    const bars=el.querySelector('.tm-bars').getBoundingClientRect()
+    return [...el.querySelectorAll('.tm-yaxis span')].map(span=>{const r=span.getBoundingClientRect();return (r.top+r.bottom)/2-bars.top})
+  })
+  for(const [i,y] of [0,72.5,145].entries()) assert.ok(Math.abs(geometry[i]-y)<1)
+  assert.ok(await page.locator('.tm-chart-plot').evaluate(el=>{
+    const bars=[...el.querySelectorAll('.tm-bars div')], labels=[...el.querySelectorAll('.tm-xaxis span')]
+    return labels.every((label,i)=>{const a=label.getBoundingClientRect(),b=bars[i].getBoundingClientRect();return Math.abs((a.left+a.right-b.left-b.right)/2)<1})
+  }))
+  assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/1,000.*\$693\.34|1\s000.*\$693\.34/)
+  await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
+  await page.evaluate(()=>{window.mockUsage.summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:0},{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
+  assert.match(await page.locator('.tm-metrics').innerText(),/~\$0\.00/)
+  assert.match(await page.locator('.tm-model').innerText(),/~\$0\.00/)
+  assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/~\$0\.00/)
+  await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
+  await page.evaluate(()=>{window.mockUsage.summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
+  assert.match(await page.locator('.tm-metrics').innerText(),/\u041d\u0435\u043f\u043e\u043b\u043d\u0430\u044f/)
+  assert.match(await page.locator('.tm-model').innerText(),/\u2014/)
+  await page.evaluate(()=>window.teardown())
+}
+
+export async function checkRegression(page) {
+  await mountHost(page)
+  await page.evaluate(()=>window.mountSettings())
+  const card=page.locator('#settings-card')
+  const select=card.locator('select').first()
+  for(const [value,label,ui] of [['en','Language','Context'],['ru','\u042f\u0437\u044b\u043a','\u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442'],['zh','\u8bed\u8a00','\u4e0a\u4e0b\u6587'],['auto','\u042f\u0437\u044b\u043a','\u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442']]) {
+    await select.selectOption(value)
+    assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').lang),value)
+    assert.match(await card.innerText(),new RegExp(label))
+    assert.match(await page.locator('.tm-context').innerText(),new RegExp(ui))
+  }
+  await page.evaluate(()=>window.unmountSettings())
+  const pill=page.locator('.tm-pill')
+  assert.ok(Math.abs((await pill.boundingBox()).y-4)<1)
+  const opener=page.getByRole('button',{name:'\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043c\u043e\u043d\u0438\u0442\u043e\u0440',exact:true})
+  for(const key of ['Enter','Space']) {
+    await opener.focus(); await page.keyboard.press(key)
+    await page.locator('.tm-panel').waitFor()
+    await page.getByRole('button',{name:'\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c',exact:true}).click()
+  }
+  for(const [ctx,expected] of [[{usedPercentage:42},/42%/],[null,/\u2014/],[{usedTokens:0,maxTokens:100},/0%/],[{tokensUsed:25,contextWindow:100},/25%/],[{tokensUsed:50,totalTokens:100},/50%/]]) {
+    await page.evaluate(value=>window.setContext(value),ctx)
+    await opener.click()
+    assert.match(await page.locator('.tm-panel footer').innerText(),expected)
+    await page.getByRole('button',{name:'\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c',exact:true}).click()
+  }
+  await page.setViewportSize({width:360,height:1150})
+  await opener.click()
+  assert.ok(await page.locator('.tm-panel footer i').evaluate(el=>getComputedStyle(el).display!=='none'&&el.getBoundingClientRect().width>0))
+  await page.evaluate(()=>window.teardown())
+  await page.setViewportSize({width:710,height:1100})
 }

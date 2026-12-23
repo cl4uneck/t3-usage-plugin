@@ -1,12 +1,12 @@
 import React,{useState} from 'react'
 import {Filter} from './Filter.jsx'
 import {pct} from './format.js'
-import {driverName,shortWindowLabel} from './model.js'
+import {driverName,windowLabel} from './model.js'
 
 import {tr} from './i18n.js'
 import {countdown} from './Overview.jsx'
 
-export function Providers({rows,now,lang='ru'}) {
+export function Providers({rows,now,lang='en'}) {
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const states={enabled:local('Включён','Enabled','已启用'),disabled:local('Отключён','Disabled','已禁用'),missing:local('Нет в списке T3','Missing from T3','未在 T3 中列出')}
@@ -31,7 +31,7 @@ export function Providers({rows,now,lang='ru'}) {
             const expired=timed&&w.reset<=now
             const retained=Number.isFinite(w.savedAt)
             return <div className="tm-reading" key={g.name+':'+w.key}>
-              <span>{g.name} · {lang==='ru'?w.label:shortWindowLabel(w,lang)}</span>
+              <span>{g.name} · {windowLabel(w,lang)}</span>
               <strong>{!r.live||expired||retained?local('Было ','Previously ','此前 '):''}{pct(100-w.used)}{local(' ост.',' left',' 剩余')}</strong>
               <span title={timed?new Date(w.reset).toLocaleString(lang):''}>{retained?local('Нет в новом ответе · ','Absent from latest response · ','最新响应未包含 · ')+new Date(w.savedAt).toLocaleString(lang):expired?local('Срок прошёл · сброс не подтверждён','Expired · reset unconfirmed','已过期 · 重置未确认'):timed?local('Ожидаемый сброс через ','Expected reset in ','距离预计重置 ')+countdown(w.reset-now,lang):local('Срок сброса неизвестен','Reset time unknown','重置时间未知')}</span>
             </div>

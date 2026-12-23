@@ -1,8 +1,8 @@
 export function normalizeLang(raw) {
   const s = String(raw ?? '').toLowerCase()
   if (s.startsWith('zh')) return 'zh'
-  if (s.startsWith('en')) return 'en'
-  return 'ru'
+  if (s.startsWith('ru')) return 'ru'
+  return 'en'
 }
 
 const ru = {

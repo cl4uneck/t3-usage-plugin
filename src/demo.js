@@ -12,7 +12,7 @@ export function demo(now,range) {
     session('codex','lab','Personal',[['codex-5h',59,94],['codex-weekly',36,6200]]),
     session('antigravity','agy','Studio',[['gemini-5h',16,192],['gemini-weekly',29,5880],['3p-5h',82,124],['3p-weekly',91,3180]])
   ]
-  const offline=session('antigravity','reserve','Backup',[['gemini-5h',100,45],['3p-5h',95,-5]])
+  const offline=session('antigravity','reserve','Reserve',[['gemini-5h',100,45],['3p-5h',95,-5]])
   offline.usageLimits.checkedAt=new Date(now-20*minute).toISOString()
   const previous=track([], [offline],now-20*minute).cache
   const tracked=track(previous,[{driver:offline.driver,instanceId:offline.instanceId,displayName:offline.displayName,enabled:false},...providers],now).rows
@@ -27,10 +27,10 @@ export function demo(now,range) {
   })).flat()
   return {providers,tracked,demoSamples,providerInstanceId:'work',environmentId:'demo',context:{usedTokens:168000,maxTokens:400000,usedPercentage:42},
     history:{status:'ready',summary:{buckets}},agents:[
-      ['Coordinator','GPT-6.3 Astra',274100,32640,'Running'],
+      ['Lead','GPT-6.3 Astra',274100,32640,'In progress'],
       ['Research','Gemini 4',121900,14320,'Done'],
-      ['Code review','Claude Sonnet',86440,11020,'Running'],
-      ['Tests','DeepSeek V4',48720,6210,'Done']
+      ['Reviewer','Claude Sonnet',86440,11020,'In progress'],
+      ['Worker','DeepSeek V4',48720,6210,'Done']
     ]}
 }
 export function demoSamples(w,now) {

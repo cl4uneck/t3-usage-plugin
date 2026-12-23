@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.2.1]
+
+- Click anywhere on the compact bar to open the panel, even in the Electron title bar.
+- The bar is slimmer by default and sits at the top of chat.
+- The panel starts in English. Choose English, Russian or Chinese in **Settings**.
+- A progress bar and token counts in the panel footer show how much context you have used.
+- The **Usage** chart now labels the Y-axis so you can read token counts.
+- **Usage** marks partial API cost estimates with `~$...` for both the total and individual models when some records lack prices.
+
 ## [0.2.0]
 
 - The bar at the top of chat now shows provider icons, remaining quotas for `5h`, `7d` or other reported periods, and a context indicator. Hover for reset times. A `+N` count shows how many providers did not fit.
