@@ -1,0 +1,8 @@
+node_modules/
+build/
+.env*
+*.log
+*.zip
+!artifacts/t3-usage-monitor.zip
+.DS_Store
+test-results/
