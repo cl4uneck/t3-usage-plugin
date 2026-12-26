@@ -38,31 +38,53 @@
         } finally { $reader.Dispose() }
     }
 
-    function Find-T3DesktopVersion {
-        $bases = @()
-        if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs'), $env:LOCALAPPDATA }
-        if ($env:ProgramFiles) { $bases += $env:ProgramFiles }
+    function Read-T3DirectoryVersion($directory) {
         $pattern = '^\d+\.\d+\.\d+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?$'
-        foreach ($base in $bases) {
-            foreach ($folder in Get-ChildItem -LiteralPath $base -Directory -Filter 'T3 Code*' -ErrorAction SilentlyContinue) {
+        if (!$directory -or $directory -match 'Extensions') { return }
+        try {
                 foreach ($name in @('resources/app/package.json', 'resources/package.json', 'package.json')) {
-                    $path = Join-Path $folder.FullName $name
+                    $path = Join-Path $directory $name
                     try {
                         $pkg = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
                         if ($pkg.version -match $pattern) { return $pkg.version }
                     } catch { continue }
                 }
                 try {
-                    $packaged = Read-AsarVersion (Join-Path $folder.FullName 'resources/app.asar')
+                    $packaged = Read-AsarVersion (Join-Path $directory 'resources/app.asar')
                     if ($packaged -match $pattern) { return $packaged }
                 } catch { } # Fall back to executable metadata.
-                foreach ($file in Get-ChildItem -LiteralPath $folder.FullName -File -Filter 'T3 Code*.exe' -ErrorAction SilentlyContinue) {
+                foreach ($file in Get-ChildItem -LiteralPath $directory -File -Filter 'T3 Code*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Extensions' }) {
                     foreach ($value in @($file.VersionInfo.ProductVersion, $file.VersionInfo.FileVersion)) {
                         if ($value -match '\d+\.\d+\.\d+(?:-[\w.-]+)?') { return $Matches[0] }
                     }
                 }
+        } catch { } # A missing or inaccessible installation is ignored.
+    }
+
+    function Find-T3DesktopVersion {
+        $bases = @()
+        if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs'), $env:LOCALAPPDATA }
+        if ($env:ProgramFiles) { $bases += $env:ProgramFiles }
+        $pattern = '^\d+\.\d+\.\d+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?$'
+        foreach ($base in $bases) {
+            foreach ($folder in Get-ChildItem -LiteralPath $base -Directory -Filter 'T3 Code*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Extensions' }) {
+                $found = Read-T3DirectoryVersion $folder.FullName
+                if ($found) { return $found }
             }
         }
+        try {
+            $keys = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+            foreach ($entry in Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue | Where-Object {
+                $_.DisplayName -match '^T3 Code' -and $_.DisplayName -notmatch 'Extensions'
+            }) {
+                if ($entry.InstallLocation -match 'Extensions') { continue }
+                $found = Read-T3DirectoryVersion $entry.InstallLocation
+                if ($found) { return $found }
+                if ($entry.DisplayVersion -match $pattern) { return $entry.DisplayVersion }
+            }
+        } catch { } # Registry access can be unavailable.
     }
 
     function Save-HttpsFile([Uri]$uri, $path) {

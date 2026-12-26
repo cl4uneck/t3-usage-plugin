@@ -24,7 +24,7 @@ function output(command, args, options = {}) {
 }
 
 function matching(dir, pattern) {
-  try { return readdirSync(dir).filter(name => pattern.test(name)).sort().map(name => join(dir, name)) }
+  try { return readdirSync(dir).filter(name => pattern.test(name) && !/extensions/i.test(name)).sort().map(name => join(dir, name)) }
   catch { return [] }
 }
 
@@ -58,20 +58,35 @@ function appVersion(dir) {
 
 function detectVersion() {
   if (windows) {
+    function directoryVersion(dir) {
+      if (!dir || /extensions/i.test(dir)) return
+      const packaged = appVersion(dir)
+      if (validVersion.test(packaged)) return packaged
+      for (const file of matching(dir, /^T3 Code.*\.exe$/i)) {
+        const info = output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+          '$v = (Get-Item -LiteralPath $env:T3_EXE).VersionInfo; $v.ProductVersion; $v.FileVersion'],
+          {env: {...process.env, T3_EXE: file}})
+        const version = info.match(/\d+\.\d+\.\d+(?:-[\w.-]+)?/)?.[0]
+        if (validVersion.test(version)) return version
+      }
+    }
     const local = process.env.LOCALAPPDATA
     for (const base of [local && join(local, 'Programs'), local, process.env.ProgramFiles].filter(Boolean)) {
       for (const dir of matching(base, /^T3 Code/i)) {
-        const packaged = appVersion(dir)
-        if (validVersion.test(packaged)) return packaged
-        for (const file of matching(dir, /^T3 Code.*\.exe$/i)) {
-          const info = output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-            '$v = (Get-Item -LiteralPath $env:T3_EXE).VersionInfo; $v.ProductVersion; $v.FileVersion'],
-            {env: {...process.env, T3_EXE: file}})
-          const version = info.match(/\d+\.\d+\.\d+(?:-[\w.-]+)?/)?.[0]
-          if (version) return version
-        }
+        const version = directoryVersion(dir)
+        if (version) return version
       }
     }
+    const registry = output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "try { $entries = @(Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match '^T3 Code' -and $_.DisplayName -notmatch 'Extensions' } | Select-Object InstallLocation,DisplayVersion); ConvertTo-Json -InputObject $entries -Compress } catch { '[]' }"])
+    try {
+      for (const entry of JSON.parse(registry)) {
+        if (entry.InstallLocation && /extensions/i.test(entry.InstallLocation)) continue
+        const version = directoryVersion(entry.InstallLocation)
+        if (version) return version
+        if (validVersion.test(entry.DisplayVersion)) return entry.DisplayVersion
+      }
+    } catch { /* Registry may be unavailable. */ }
   } else if (process.platform === 'darwin') {
     for (const base of ['/Applications', join(home, 'Applications')]) {
       for (const app of matching(base, /^T3 Code.*\.app$/)) {
@@ -93,6 +108,7 @@ function detectVersion() {
     for (const base of [join(home, '.local/share'), '/usr/local/share', '/usr/share']) {
       for (const file of matching(join(base, 'applications'), /t3[ -]?code.*\.desktop$/i)) {
         const entry = readFileSync(file, 'utf8')
+        if (/^(?:Name|Exec)=.*extensions/im.test(entry)) continue
         const version = linuxVersion(entry.match(/^(?:Exec|X-AppImage-Version)=.*$/gm)?.join(' ') || '')
         if (version) return version
       }
