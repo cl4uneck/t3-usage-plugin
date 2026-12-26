@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index c2dc3f3c..e451a251 100644
+index c2dc3f3c..5cc5f7a4 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -480,6 +480,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -10,7 +10,17 @@ index c2dc3f3c..e451a251 100644
  import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
  import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
  import { ChatRightPanel } from "./chat/ChatRightPanel";
-@@ -5040,6 +5041,17 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4260,5 +4261,9 @@ export default function ChatView(props: ChatViewProps) {
+                 : {})}
+               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+             />
++            <div
++              data-usage-monitor-slot=""
++              className="ml-auto flex min-w-0 shrink items-center"
++            />
+           </header>
+         )}
+@@ -5040,6 +5045,17 @@ export default function ChatView(props: ChatViewProps) {
        {embedded || backgroundThread || poppedOut ? null : (
          <ThreadHandoffFollower shell={activeThreadShell} />
        )}

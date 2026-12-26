@@ -43,10 +43,12 @@ function parseParams(query) {
   return params.environment && identifier.test(params.environment) ? params : null
 }
 
+const DEFAULT_CACHE_TTL_MS = 500
+
 // Never serve a projection past a time boundary, even if the publisher is quiet.
-function cacheDeadline(state) {
+function cacheDeadline(state, ttlMs = DEFAULT_CACHE_TTL_MS) {
   const now = Date.now()
-  let until = now + 500
+  let until = now + ttlMs
   if (state.now != null) return until // frozen publisher clock
   function cap(value) {
     if (value > now && value < until) until = value
@@ -101,11 +103,12 @@ function subscribe(res, token, environment, data, lastId) {
 // environment. They never collect provider data. No socket opens until start().
 export function createRestServer({
   getSnapshot, getHealthState = getSnapshot, host = '127.0.0.1', port = 0,
-  rateLimitPerMin = 120, enablePopoutView = false
+  rateLimitPerMin = 120, enablePopoutView = false, cacheTtlMs = DEFAULT_CACHE_TTL_MS
 } = {}) {
   if (host !== '127.0.0.1') throw new Error('REST requires IPv4 loopback')
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid port')
   if (!Number.isSafeInteger(rateLimitPerMin) || rateLimitPerMin < 1) throw new RangeError('Invalid rate limit')
+  if (!Number.isSafeInteger(cacheTtlMs) || cacheTtlMs < 1 || cacheTtlMs > 60_000) throw new RangeError('Invalid cache TTL')
   if (typeof getSnapshot !== 'function' || typeof getHealthState !== 'function')
     throw new TypeError('Missing state reader')
 
@@ -174,7 +177,7 @@ export function createRestServer({
       let timer
       const timeout = new Promise(resolve => { timer = setTimeout(resolve, 2000).unref() })
       entry.ready = Promise.race([Promise.resolve().then(() => reader(environment)), timeout]).then(state => {
-        entry.until = state ? cacheDeadline(state) : 0
+        entry.until = state ? cacheDeadline(state, cacheTtlMs) : 0
         return state
       }).catch(() => {
         entry.until = 0
@@ -182,7 +185,7 @@ export function createRestServer({
         clearTimeout(timer)
         setTimeout(() => {
           if (reads.get(key) === entry) reads.delete(key)
-        }, 500).unref()
+        }, cacheTtlMs).unref()
       })
     }
     return entry

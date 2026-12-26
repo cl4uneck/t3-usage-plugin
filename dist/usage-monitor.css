@@ -17,6 +17,30 @@
 }
 #monitor .tm-shell:not(.tm-compact) {max-width:100%}
 .tm-shell.tm-compact {width:fit-content;max-width:calc(100vw - 24px);container-type:normal}
+[data-chat-header] > :is([data-usage-monitor-slot],.tm-header-dock) {
+  display:flex;align-items:center;justify-content:flex-end;align-self:center;container-type:inline-size;
+  margin-left:auto;margin-right:var(--tm-controls-inset,6rem);
+  flex:0 1 min(58%,740px);min-width:0;max-width:calc(100% - var(--tm-controls-inset,6rem) - 48px)
+}
+[data-chat-header] > :is([data-usage-monitor-slot],.tm-header-dock):empty {display:none}
+.tm-shell.tm-docked {
+  position:static;margin:0;max-width:100%;min-width:0;
+  -webkit-app-region:no-drag;app-region:no-drag
+}
+.tm-docked .tm-bar,.tm-docked .tm-bar .tm-chip {flex-wrap:nowrap;white-space:nowrap}
+.tm-docked .tm-bar {box-shadow:none;max-height:var(--workspace-topbar-height,36px)}
+.tm-docked .tm-bar button {white-space:nowrap}
+.tm-docked .tm-bar .tm-chip {justify-content:flex-start;overflow:hidden}
+.tm-docked .tm-chip :is(strong,.tm-stale-badge,.tm-missing-week) {overflow:hidden;text-overflow:ellipsis}
+.tm-docked .tm-chip .tm-brand {flex:none}
+.tm-docked :is(.tm-context,.tm-update,.tm-more) {white-space:nowrap;flex:none}
+@container (max-width:160px) {
+  .tm-docked .tm-chip > :not(.tm-brand,svg) {display:none}
+  .tm-docked .tm-bar .tm-chip {font-size:0}
+}
+@container (max-width:100px) {
+  .tm-docked .tm-bar :is(.tm-chip,.tm-more) {display:none}
+}
 .tm-size-sm {--tm-width:540px;font-size:12px}
 .tm-size-md {--tm-width:650px;font-size:13px}
 .tm-size-lg {--tm-width:740px;font-size:14px}
@@ -150,6 +174,11 @@
 .tm-tracked header span {margin-left:auto;color:var(--sub);font-size:12px;text-align:right}
 .tm-tracked header span.enabled {color:var(--green)}
 .tm-tracked header {flex-wrap:wrap;overflow-wrap:anywhere}
+.tm-tracked label {display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.tm-tracked .tm-account-meta {gap:6px 16px}
+.tm-account-actions {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px 14px;margin-left:auto}
+.tm-account-actions button {padding:4px 8px;border:1px solid var(--stroke);border-radius:7px;color:var(--sub);white-space:normal}
+.tm-account-actions button:hover {color:var(--danger-color)}
 .tm-tracked small,.tm-reading span:last-child {color:var(--sub);font-size:12px}
 .tm-reading {display:flex;gap:4px 12px;align-items:baseline;flex-wrap:wrap;margin-top:9px;font-size:12px;overflow-wrap:anywhere}
 .tm-reading strong {color:var(--cyan)}

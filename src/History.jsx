@@ -1,6 +1,6 @@
 import React,{useRef,useState} from 'react'
 import {driverName} from './model.js'
-import {createHistoryStore,mergeHistoryBuckets,queryHistory,exportHistoryJson,exportHistoryCsv,restoreHistoryJson} from './historyStore.js'
+import {createHistoryStore,mergeHistoryBuckets,normalizeHistoryStore,queryHistory,exportHistoryJson,exportHistoryCsv,restoreHistoryJson} from './historyStore.js'
 import {compact as ruCompact,palette,pct} from './format.js'
 import {Filter} from './Filter.jsx'
 import {label} from './Overview.jsx'
@@ -22,7 +22,7 @@ export function historyView(history,historyStore,{range='day',now,driver='all',h
   const stored=Array.isArray(historyStore?.entries)
   const latest=raw.reduce((max,b)=>Math.max(max,Date.parse(b?.hourStart??b?.day)||0),0)
   const at=now??(!stored&&latest&&['24h','7d','30d','90d'].includes(range)?latest:Date.now())
-  const base=stored?historyStore:createHistoryStore({environmentId:raw[0]?.environmentId})
+  const base=stored?normalizeHistoryStore(historyStore):createHistoryStore({environmentId:raw[0]?.environmentId})
   const store=base.entries.length||!raw.length?base:mergeHistoryBuckets(base,raw,{observedAt:at})
   const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone
   const result=queryHistory(store,{range,driver,hiddenDrivers,groupBy,now:at,timeZone})

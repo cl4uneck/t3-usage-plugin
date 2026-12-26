@@ -3,17 +3,20 @@ import {Monitor} from './Monitor.jsx'
 import {useProfilePrefs,detectCapabilities,buildUsageInput,adaptUsageView,useClock,useTracking,useHostLang,useHostTheme,
   useUpdateCheck,isT3VersionMismatch,useRefreshAction} from './host'
 import {getStored,setStored,revertStoredCache,useStored,useStorageHealth,getStorageHealth,clearStorageHealth} from './storage.js'
-import {createHistoryStore,historyStorageKey,mergeHistoryBuckets,pruneHistory,restoreHistoryJson} from './historyStore.js'
+import {createHistoryStore,historyStorageKey,mergeHistoryBuckets,normalizeHistoryStore,pruneHistory,restoreHistoryJson} from './historyStore.js'
 import {detectPopoutSupport} from './popout.jsx'
 import {APP_VERSION} from './version.js'
 
 function HistoryJournal({environmentId,retentionDays,history,now,children}) {
   const key=historyStorageKey(environmentId)
   const stored=useStored(key,null)
-  const base=useMemo(()=>{
+  // Heal journals written by v0.9.0/v0.9.1: shifting sub-hour readings, duplicates and private labels.
+  const {base,healed}=useMemo(()=>{
     const empty=createHistoryStore({environmentId,retentionDays})
-    return stored?.schema===empty.schema&&stored.environmentId===empty.environmentId&&Array.isArray(stored.entries)
-      &&stored.entries.every(entry=>entry?.environmentId===empty.environmentId)?stored:empty
+    const valid=stored?.schema===empty.schema&&stored.environmentId===empty.environmentId&&Array.isArray(stored.entries)
+      &&stored.entries.every(entry=>entry?.environmentId===empty.environmentId)
+    const fixed=valid?normalizeHistoryStore(stored):empty
+    return {base:fixed,healed:valid&&fixed!==stored}
   },[stored,environmentId,retentionDays])
   const buckets=history.summary.buckets
   // Some host hooks rebuild the same view on every render. Only timestamp new readings.
@@ -24,9 +27,9 @@ function HistoryJournal({environmentId,retentionDays,history,now,children}) {
     :pruneHistory(base,now,retentionDays),[base,now,retentionDays,incoming,buckets])
   useEffect(()=>{
     last.current=revision
-    if(incoming||base.retentionDays!==retentionDays||historyStore.entries.length!==base.entries.length)
+    if(incoming||healed||base.retentionDays!==retentionDays||historyStore.entries.length!==base.entries.length)
       setStored(key,historyStore)
-  },[key,revision,incoming,base,historyStore,retentionDays])
+  },[key,revision,incoming,healed,base,historyStore,retentionDays])
   function onRestoreJson(raw) {
     // File reads are asynchronous. Merge against the latest data, including other tabs' writes.
     const previous=getStored(key,historyStore,true)
@@ -43,7 +46,10 @@ function HistoryJournal({environmentId,retentionDays,history,now,children}) {
 }
 
 function SubscribedHistory({useUsageView,...props}) {
-  const input=useMemo(()=>buildUsageInput(props.range),[props.range])
+  // The request only changes with the range or the hour, so repeated renders and range switches
+  // ask T3 for identical windows and never mint new bucket boundaries.
+  const hour=Math.floor((props.now??Date.now())/3600000)
+  const input=useMemo(()=>buildUsageInput(props.range,props.now),[props.range,hour])
   const view=useUsageView(input)
   const history=useMemo(()=>adaptUsageView(view,props.environmentId),[view,props.environmentId])
   return <HistoryJournal {...props} history={history}/>

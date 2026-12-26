@@ -1,7 +1,7 @@
 # T3 Usage Monitor
 
 See provider quotas, reset times and remaining context without leaving your chat.<br>
-This Custom Frontend adds a compact panel to T3 Code. The v0.9.1 prebuilt download targets T3 Code 0.1.18.
+This Custom Frontend adds a compact panel to T3 Code. The v0.9.2 prebuilt download targets T3 Code 0.1.18.
 
 [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Screenshots & offline demo](#screenshots--offline-demo) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE)
 
@@ -57,7 +57,7 @@ If detection fails or you have multiple copies of T3 Code, specify the version y
 **Windows PowerShell**
 
 ```powershell
-$zip = 't3-usage-monitor-frontend-v0.9.1-t3-0.1.18.zip'
+$zip = 't3-usage-monitor-frontend-v0.9.2-t3-0.1.18.zip'
 (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
 Select-String -Path SHA256SUMS -SimpleMatch "  $zip"
 ```
@@ -65,7 +65,7 @@ Select-String -Path SHA256SUMS -SimpleMatch "  $zip"
 **Linux**
 
 ```sh
-zip=t3-usage-monitor-frontend-v0.9.1-t3-0.1.18.zip
+zip=t3-usage-monitor-frontend-v0.9.2-t3-0.1.18.zip
 sha256sum "$zip"
 grep -F "  $zip" SHA256SUMS
 ```
@@ -73,7 +73,7 @@ grep -F "  $zip" SHA256SUMS
 **macOS**
 
 ```sh
-zip=t3-usage-monitor-frontend-v0.9.1-t3-0.1.18.zip
+zip=t3-usage-monitor-frontend-v0.9.2-t3-0.1.18.zip
 shasum -a 256 "$zip"
 grep -F "  $zip" SHA256SUMS
 ```
@@ -86,7 +86,7 @@ Extract the verified ZIP to a folder you will keep. In **View → Use Custom Fro
 
 Run the installer again to update the same folder in place. It uses a matching prebuilt ZIP when available. For other versions, including nightlies, it can try a source build using Node.js 22+, npm and Git. This requires a matching T3 Code source tag and a compatible patch. The installer can download Vite+ if needed.
 
-The compact bar can show two badges. **↑ vX.Y.Z** means a new monitor release is available. **T3 vX.Y.Z** means your desktop app is newer than the selected frontend. Click either badge to open **Settings**, copy the update command or visit Releases.
+The compact bar can show two badges. **↑ vX.Y.Z** means a new monitor release is available. **T3 vX.Y.Z** means your T3 Code version differs from the selected frontend. Click either badge to open **Settings**, copy the update command or visit Releases.
 
 For a manual installation, verify and extract the new ZIP and select its folder again.
 
@@ -102,9 +102,9 @@ Like any Custom Frontend, this one runs with T3 Code’s desktop permissions. On
 
 The monitor stores preferences and recent quota readings locally. Optional GitHub Releases checks are on by default and cache results for 12 hours. The monitor sends no personal details, credentials, chats or usage data with the request. GitHub receives normal connection information, including your IP address. Turn off **Settings → Check for updates** in the monitor to stop these requests. The T3 Code version comparison runs locally.
 
-## Features (v0.9.1)
+## Features (v0.9.2)
 
-- **Compact bar** shows quotas and context space. Hover for reset times or click to open the panel.
+- **Compact bar** docks in the chat header and shows quotas and context space. Hover for reset times or click to open the panel.
 - **Overview** combines a configurable widget grid with layout presets, native **Refresh**, remaining/used toggle, provider/account filters, forecasts and custom display color thresholds.
 - **Accounts** shows connected account status, login-generation tracking isolation and flags stale readings.
 - **History** charts tokens over 24 hours or 7, 30 or 90 days with a local 90-day store, JSON backup/restore and CSV export. Cost estimates indicate when pricing is incomplete.

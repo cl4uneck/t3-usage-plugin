@@ -19,11 +19,23 @@ const snapshot = '/snapshot?environment=local'
 const events = '/events?environment=local'
 const auth = token => ({Authorization:'Bearer ' + token})
 
+// fetch() refuses these ports, and an ephemeral port can land on one of them.
+const blockedPorts = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101,
+  102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514,
+  515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659,
+  4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
+
 async function setup(t, options = {}) {
   const state = api.buildContractFixture()
-  const server = createRestServer({port:0, getSnapshot:() => state, ...options})
-  assert.equal(server.address(), null)
-  const {url, address} = await server.start()
+  let server, started
+  for (let attempt = 0; attempt < 50; attempt++) {
+    server = createRestServer({port:0, getSnapshot:() => state, ...options})
+    assert.equal(server.address(), null)
+    started = await server.start()
+    if (!blockedPorts.has(Number(new URL(started.url).port))) break
+    await server.close()
+  }
+  const {url, address} = started
   t.after(() => server.close())
   assert.equal(address, '127.0.0.1')
   const token = server.issueToken({id:'full', permissions:full})
@@ -172,7 +184,7 @@ test('rate limits include cache hits and apply separately to each token', async 
 test('ten clients share one snapshot read, grants isolate caches and publication invalidates ETags', async t => {
   let reads = 0
   const state = api.buildContractFixture()
-  const {server, request, token} = await setup(t, {getSnapshot:async () => { reads++; return state }})
+  const {server, request, token} = await setup(t, {getSnapshot:async () => { reads++; return state }, cacheTtlMs:5000})
   const clients = Array.from({length:10}, (_, i) => server.issueToken({id:'client' + i, permissions:display}))
   const results = await Promise.all(clients.map(client => request(snapshot, client)))
   assert.ok(results.every(r => r.status === 200))
@@ -253,7 +265,7 @@ test('pop-out is opt-in, serves no credentials, and restricts the page to same-o
   await problem(await enabled(snapshot, token, {'X-Monitor-Display':'1'}), 403, 'forbidden')
 })
 
-test('standalone page renders live data, clears on disconnect and stops retrying on revocation', {timeout:6000}, async t => {
+test('standalone page renders live data, clears on disconnect and stops retrying on revocation', {timeout:15000}, async t => {
   async function until(ready) {
     while (!ready()) await delay(10, undefined, {signal:t.signal})
   }

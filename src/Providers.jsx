@@ -11,7 +11,7 @@ function Reading({row,win,group,now,lang}) {
   const expired=timed&&win.reset<=now
   const retained=Number.isFinite(win.savedAt)
   return <div className="tm-reading">
-    <span>{group} · {windowLabel(win,lang)}</span>
+    <span title={group}>{windowLabel(win,lang)}</span>
     <strong>{stale&&label(lang,'previously','Previously')+' '}
       {Number.isFinite(win.used)?pct(100-win.used)+' '+label(lang,'remaining','remaining'):'—'}</strong>
     {retained&&<small title={new Date(win.savedAt).toLocaleString(lang)}>
@@ -46,28 +46,37 @@ export function Providers({rows=[],now=Date.now(),lang='en',allHidden=false,acti
         const favoriteKey=favoriteAccounts.includes(scoped)?scoped:r.id
         const favorite=favoriteAccounts.includes(favoriteKey)
         const name=r.name||r.id
+        const driver=driverName(r.driver)
+        const checked=Number.isFinite(r.checked)
+        const empty=!r.groups.length
+        const noQuota=local('Нет данных о квоте','No quota data','没有配额数据')
         return <section key={r.driver+':'+r.id} className={active?'tm-account-active':undefined} aria-current={active||undefined}>
-          <header><strong>{driverName(r.driver)}</strong><em title={name}>{name}</em>
+          <header><strong>{driver}</strong>
+            {name.trim().toLowerCase()!==driver.trim().toLowerCase()&&<em title={name}>{name}</em>}
             {active&&<span className="tm-tag">{label(lang,'activeAccount','Active account')}</span>}
             {onToggleFavorite&&<button type="button" className="tm-favorite" aria-pressed={favorite}
               aria-label={label(lang,'favorite','Favorite')+' · '+name} onClick={()=>onToggleFavorite(favoriteKey)}>
               <Star size={16} fill={favorite?'currentColor':'none'}/></button>}
             <span className={r.status}>{states[r.status]??label(lang,'unknown','Unknown')}</span></header>
-          <div className="tm-tools">
-            <small title={Number.isFinite(r.checked)?new Date(r.checked).toLocaleString(lang):undefined}>
-              {r.live?local('По данным T3','Reported by T3','T3 数据'):local('Последние данные','Last reading','上次数据')} · {Number.isFinite(r.checked)
-                ?formatAge(Math.max(0,now-r.checked),lang):local('Время проверки неизвестно','Check time unknown','检查时间未知')}</small>
-            {onToggleAccount&&<label><input type="checkbox" checked={!hiddenAccounts.includes(accountKey)}
-              aria-label={label(lang,'show','Show')+' · '+name} onChange={()=>onToggleAccount(accountKey)}/>{label(lang,'show','Show')}</label>}
-            {onRemoveAccount&&<button type="button" onClick={()=>onRemoveAccount(r.driver,r.id)}>
-              {label(lang,'removeSnapshot','Remove profile snapshot')}</button>}
+          <div className="tm-tools tm-account-meta">
+            <small title={checked?new Date(r.checked).toLocaleString(lang):undefined}>
+              {empty&&noQuota}
+              {empty&&checked&&' · '}
+              {checked?<>{r.live?local('По данным T3','Reported by T3','T3 数据'):local('Последние данные','Last reading','上次数据')} · {formatAge(Math.max(0,now-r.checked),lang)}</>
+                :!empty&&local('Время проверки неизвестно','Check time unknown','检查时间未知')}</small>
+            <div className="tm-account-actions">
+              {onToggleAccount&&<label><input type="checkbox" checked={!hiddenAccounts.includes(accountKey)}
+                aria-label={label(lang,'show','Show')+' · '+name} onChange={()=>onToggleAccount(accountKey)}/>{label(lang,'show','Show')}</label>}
+              {onRemoveAccount&&<button type="button" onClick={()=>onRemoveAccount(r.driver,r.id)}>
+                {label(lang,'removeSnapshot','Remove profile snapshot')}</button>}
+            </div>
           </div>
-          {!r.groups.length&&<small>{local('Нет данных о квоте','No quota data','没有配额数据')}</small>}
           {r.groups.map(g=>{
             const key=[g.name,r.driver+':'+g.name].find(k=>hiddenGroups.includes(k))??r.id+':'+g.name
             return <div className="tm-group" key={g.name}>
-              {onToggleGroup&&<label className="tm-pool"><input type="checkbox" checked={!hiddenGroups.includes(key)}
-                aria-label={[label(lang,'show','Show'),name,g.name].join(' · ')} onChange={()=>onToggleGroup(key)}/>{g.name}</label>}
+              {onToggleGroup?<label className="tm-pool"><input type="checkbox" checked={!hiddenGroups.includes(key)}
+                aria-label={[label(lang,'show','Show'),name,g.name].join(' · ')} onChange={()=>onToggleGroup(key)}/>{g.name}</label>
+                :<div className="tm-pool">{g.name}</div>}
               {g.windows.map(w=><Reading key={w.key} row={r} win={w} group={g.name} now={now} lang={lang}/>)}
             </div>
           })}

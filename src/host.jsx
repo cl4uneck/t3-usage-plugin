@@ -238,23 +238,39 @@ export function useUpdateCheck({enabled,currentVersion,now,dismissedUpdate}={}) 
 }
 
 export function isT3VersionMismatch(builtForT3Version,runningT3Version) {
-  if(compareT3Versions(runningT3Version,builtForT3Version)!==1) return null
+  // Any valid, unequal pair is a mismatch: the monitor was built against a different T3 than the one running.
+  const cmp=compareT3Versions(runningT3Version,builtForT3Version)
+  if(cmp===null||cmp===0) return null
   const clean=v=>v.trim().replace(/^v/,'')
   return {builtFor:clean(builtForT3Version),running:clean(runningT3Version)}
 }
 
+const HOUR=3600000
+const CALENDAR_DAYS={day:1,week:7,month:30,'7d':7,'30d':30,'90d':90}
+
+// Requests must be a pure function of the range and the current hour or day. Sliding sub-hour
+// instants make T3 return brand-new buckets on every call, which the journal would then add up.
+// Only the rolling 24h view needs instants, and they are snapped to exact UTC hours. Every
+// calendar range asks for whole days, which always cover queryHistory's own first day.
 export function buildUsageInput(range,now=Date.now()) {
   const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
   const format=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})
-  const hourly=range==='24h'||range==='day'||!['week','month','7d','30d','90d'].includes(range)
-  const days={week:7,month:30,'7d':7,'30d':30,'90d':90}[range]
-  const until=new Date(now),since=new Date(now)
-  if(hourly) since.setTime(until.getTime()-86400000)
-  else since.setDate(until.getDate()-days+1)
+  if(range==='24h') {
+    // The window ends at the next hour boundary so the hour in progress is included.
+    const until=Math.floor(now/HOUR)*HOUR+HOUR,since=until-24*HOUR
+    return {
+      sinceDay:format.format(since),untilDay:format.format(now),timeZone,resolution:'hour',
+      sinceTime:new Date(since).toISOString(),untilTime:new Date(until).toISOString(),
+      provisional:true,maxStaleMs:300000
+    }
+  }
+  const today=new Date(now)
+  // A month never needs fewer days than have passed since its first (31 days on the 31st).
+  const days=range==='month'?Math.max(CALENDAR_DAYS.month,Number(format.format(now).slice(8))):CALENDAR_DAYS[range]??1
+  const since=new Date(now)
+  since.setDate(today.getDate()-days+1)
   return {
-    sinceDay:format.format(since),untilDay:format.format(until),timeZone,
-    resolution:hourly?'hour':'day',
-    ...(hourly?{sinceTime:since.toISOString(),untilTime:until.toISOString()}:{}),
+    sinceDay:format.format(since),untilDay:format.format(today),timeZone,resolution:'day',
     provisional:true,maxStaleMs:300000
   }
 }
@@ -311,7 +327,7 @@ export function adaptUsageView(view,environmentId) {
 }
 
 function SubscribedHistory({environmentId,useUsageView,...props}) {
-  const input=useMemo(()=>buildUsageInput(props.range),[props.range])
+  const input=useMemo(()=>buildUsageInput(props.range),[props.range,Math.floor(Date.now()/HOUR)])
   const view=useUsageView(input)
   return <History {...props} history={adaptUsageView(view,environmentId)}/>
 }

@@ -5,12 +5,17 @@ export const DEFAULT_RETENTION_DAYS = 90
 export const historyStorageKey = environmentId => 'history-v1-' + (environmentId || 'default')
 
 const DAY = 86400000
+const HOUR = 3600000
 const counts = ['uncachedInput','cacheRead','cacheWrite','output','reasoningTokens']
 const dimensions = ['projectId','threadId','accountId']
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isLabel = value => typeof value === 'string' && !!value.trim()
 // Some integrations expose a home directory or login in place of an opaque ID.
-const isIdentifier = value => isLabel(value) && !/^(?:[a-z]:[\\/]|[\\/]|~[\\/]|file:|[^\s@]+@[^\s@]+\.[^\s@]+$)/i.test(value.trim())
+// Provider/model IDs such as openai/gpt-5 or claude-sonnet-4-5 stay valid. Emails, drive or UNC paths,
+// POSIX home/file paths and any value starting with a slash never enter or leave the journal.
+const piiPattern = /[^\s@]+@[^\s@]+\.[^\s@]+|[a-z]:[\\/]|\\\\|\/(?:Users|home)\/|~[A-Za-z0-9_.-]*[\\/]|\bfile:|^[\\/]/i
+export const containsPiiOrPath = value => typeof value === 'string' && piiPattern.test(value.trim())
+const isIdentifier = value => isLabel(value) && !containsPiiOrPath(value)
 const isCount = value => Number.isSafeInteger(value) && value >= 0
 const isPrice = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER
 const isTime = value => isCount(value) && value <= 8640000000000000
@@ -19,22 +24,63 @@ const isoDay = time => new Date(time).toISOString().slice(0,10)
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
   isTime(Date.parse(day)) && isoDay(day) === day
 
+// Every hourly reading is keyed by its exact UTC hour. Sliding windows with shifting minutes or
+// seconds must never create a new bucket for the same hour.
 function hourIso(value) {
-  if (isTime(value)) return new Date(value).toISOString()
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
-      !validDay(value.slice(0,10)) || !isTime(Date.parse(value))) return null
-  return new Date(value).toISOString()
+  let time
+  if (isTime(value)) time = value
+  else if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
+      !validDay(value.slice(0,10)) || !isTime(time = Date.parse(value))) return null
+  return new Date(Math.floor(time / HOUR) * HOUR).toISOString()
 }
 
 export function createHistoryStore({retentionDays = DEFAULT_RETENTION_DAYS, environmentId = 'default'} = {}) {
-  return {schema:HISTORY_SCHEMA, environmentId:environmentId || 'default', retentionDays:retention(retentionDays),
-    entries:[], updatedAt:null}
+  return {schema:HISTORY_SCHEMA, environmentId:isIdentifier(environmentId) ? environmentId : 'default',
+    retentionDays:retention(retentionDays), entries:[], updatedAt:null}
+}
+
+// Repair entries from earlier versions: normalize hours, drop private labels and collapse duplicate
+// keys, keeping the latest observation. Unchanged data keeps its identity.
+function healEntry(e) {
+  if (!isRecord(e) || !isIdentifier(e.provider) || (e.environmentId != null && !isIdentifier(e.environmentId))) return null
+  let hourStart = null
+  if (e.hourStart != null) {
+    hourStart = hourIso(e.hourStart)
+    if (!hourStart) return null
+  }
+  const model = e.model == null || (isLabel(e.model) && !containsPiiOrPath(e.model)) ? e.model : null
+  const unsafe = dimensions.filter(k => Object.hasOwn(e,k) && !isIdentifier(e[k]))
+  if (hourStart === (e.hourStart ?? null) && model === e.model && !unsafe.length) return e
+  const next = {...e, hourStart, model}
+  for (const k of unsafe) delete next[k]
+  return next
+}
+
+function healEntries(entries) {
+  const byKey = new Map()
+  let changed = false
+  for (const e of Array.isArray(entries) ? entries : []) {
+    const next = healEntry(e)
+    if (next !== e) changed = true
+    if (!next) continue
+    const key = entryKey(next)
+    const previous = byKey.get(key)
+    if (previous) changed = true
+    if (!previous || (previous.observedAt ?? 0) <= (next.observedAt ?? 0)) byKey.set(key,next)
+  }
+  return changed || !Array.isArray(entries) ? [...byKey.values()] : entries
+}
+
+// Idempotent. Returns the same store when it needs no repair.
+export function normalizeHistoryStore(store) {
+  const entries = healEntries(store?.entries)
+  return entries === store?.entries ? store : {...store, entries}
 }
 
 export function pruneHistory(store, now = Date.now(), retentionDays = store.retentionDays) {
   const days = retention(retentionDays)
   const cutoff = now - days * DAY
-  return {...store, retentionDays:days, entries:store.entries.filter(e => Date.parse(e.hourStart ?? e.day) >= cutoff)}
+  return {...store, retentionDays:days, entries:healEntries(store.entries).filter(e => Date.parse(e.hourStart ?? e.day) >= cutoff)}
 }
 
 // Rates are USD per million tokens, either flat or per token category.
@@ -75,14 +121,14 @@ function attribution(bucket) {
 }
 
 function normalizeBucket(bucket, environmentId, observedAt) {
-  if (!isRecord(bucket) || !isLabel(bucket.provider) || !validDay(bucket.day) ||
+  if (!isRecord(bucket) || !isIdentifier(bucket.provider) || !validDay(bucket.day) || !isIdentifier(environmentId) ||
       (bucket.environmentId != null && bucket.environmentId !== environmentId)) return null
   const hourStart = hourIso(bucket.hourStart)
   if (bucket.hourStart != null && !hourStart) return null
   const native = bucket.totals ?? {}
   const entry = {
     environmentId, provider:bucket.provider, day:bucket.day, hourStart,
-    model:isLabel(bucket.model) ? bucket.model : null, ...attribution(bucket), observedAt, freshness:'observed',
+    model:isIdentifier(bucket.model) ? bucket.model : null, ...attribution(bucket), observedAt, freshness:'observed',
     uncachedInput:bucket.uncachedInput ?? native.uncachedInputTokens ?? 0,
     cacheRead:bucket.cacheRead ?? native.cachedInputTokens ?? 0,
     cacheWrite:bucket.cacheWrite ?? native.cacheCreationTokens ?? 0,
@@ -111,7 +157,7 @@ function entryKey(e) {
 }
 
 function upsert(store, incoming, now, retentionDays) {
-  const byKey = new Map(store.entries.map(e => [entryKey(e),e]))
+  const byKey = new Map(healEntries(store.entries).map(e => [entryKey(e),e]))
   for (const entry of incoming) {
     const key = entryKey(entry)
     const previous = byKey.get(key)
@@ -132,25 +178,32 @@ export function mergeHistoryBuckets(store, buckets, {
 const fields = ['environmentId','provider','day','hourStart','model',...counts,
   'reasoningIncludedInOutput','reportedCostUsd','estimatedCostUsd','unpriced','observedAt','freshness','restored']
 function publicEntry(entry) {
+  if (!isRecord(entry) || !isIdentifier(entry.provider) || !isIdentifier(entry.environmentId)) return null
   const result = attribution(entry)
   for (const key of fields) {
     const value = entry[key]
     if (value === null || ['number','boolean','string'].includes(typeof value)) result[key] = value
   }
+  if (typeof result.hourStart === 'string') result.hourStart = hourIso(result.hourStart) ?? result.hourStart
+  if (!isIdentifier(result.model)) result.model = null
   const rate = safeRate(entry.costRate)
   if (rate !== null) result.costRate = rate
   return result
 }
 
+const publicEntries = store => healEntries(store.entries).map(publicEntry).filter(Boolean)
+
 export function exportHistoryJson(store, {now = Date.now()} = {}) {
-  return JSON.stringify({schema:HISTORY_SCHEMA, exportedAt:now, environmentId:store.environmentId,
-    retentionDays:store.retentionDays, entries:store.entries.map(publicEntry)})
+  return JSON.stringify({schema:HISTORY_SCHEMA, exportedAt:now,
+    environmentId:isIdentifier(store.environmentId) ? store.environmentId : 'default',
+    retentionDays:store.retentionDays, entries:publicEntries(store)})
 }
 
 function validEntry(e) {
-  if (!isRecord(e) || !isLabel(e.provider) || !validDay(e.day) || !isTime(e.observedAt) ||
-      !(e.hourStart === null || (typeof e.hourStart === 'string' && hourIso(e.hourStart) === e.hourStart)) ||
-      !(e.model === null || isLabel(e.model)) || !dimensions.every(k => !Object.hasOwn(e,k) || isIdentifier(e[k])) ||
+  // Backups from older versions may hold sub-hour instants. They are normalized on restore.
+  if (!isRecord(e) || !isIdentifier(e.provider) || !validDay(e.day) || !isTime(e.observedAt) ||
+      !(e.hourStart === null || (typeof e.hourStart === 'string' && hourIso(e.hourStart) !== null)) ||
+      !(e.model === null || isIdentifier(e.model)) || !dimensions.every(k => !Object.hasOwn(e,k) || isIdentifier(e[k])) ||
       !validCounts(e) || e.reasoningIncludedInOutput !== true || typeof e.unpriced !== 'boolean' ||
       !isLabel(e.freshness) || (Object.hasOwn(e,'restored') && typeof e.restored !== 'boolean')) return false
   const costs = [e.reportedCostUsd,e.estimatedCostUsd]
@@ -166,7 +219,7 @@ export function restoreHistoryJson(currentStore, rawJson, {now = Date.now(), ret
   let data
   try { data = JSON.parse(rawJson) } catch { return fail('INVALID_JSON') }
   if (!isRecord(data) || data.schema !== HISTORY_SCHEMA) return fail('INVALID_SCHEMA')
-  if (!isLabel(data.environmentId) || !Array.isArray(data.entries) || !isTime(data.exportedAt) ||
+  if (!isIdentifier(data.environmentId) || !Array.isArray(data.entries) || !isTime(data.exportedAt) ||
       !isTime(now) || retention(data.retentionDays) !== data.retentionDays) return fail('INVALID_BACKUP')
   if (data.environmentId !== currentStore.environmentId) return fail('ENVIRONMENT_MISMATCH')
   const entries = []
@@ -186,7 +239,7 @@ function csvCell(value) {
 }
 
 export function exportHistoryCsv(store, options = {}) {
-  const rows = store.entries.map(publicEntry).map(e => [
+  const rows = publicEntries(store).map(e => [
     e.day,e.hourStart,e.environmentId,e.provider,e.model,e.projectId,e.threadId,e.accountId,
     e.uncachedInput,e.cacheRead,e.cacheWrite,e.output,e.reasoningTokens,tokens(e),
     e.reportedCostUsd,e.estimatedCostUsd,e.unpriced,e.freshness
@@ -226,6 +279,9 @@ function firstDay(range,today) {
   return isoDay(midnight - daysBack * DAY)
 }
 
+// Exposed for tests and for callers that range-check against the same calendar start.
+export const historyRangeStart = firstDay
+
 export function queryHistory(store, {
   range = 'day', now = Date.now(), timeZone = 'UTC', driver = 'all', hiddenDrivers = [], groupBy = 'model'
 } = {}) {
@@ -239,13 +295,16 @@ export function queryHistory(store, {
   const groups = new Map(), series = new Map()
   let unattributedTokens = 0
 
-  // Daily and hourly snapshots of the same usage can coexist in the journal.
-  // Prefer day totals for calendar queries. A rolling 24h needs actual instants.
+  // Daily and hourly snapshots of the same usage can coexist in the journal. Calendar queries use
+  // day totals whenever a provider has any for that day, so the two views never add up. A rolling 24h
+  // needs actual instants. Older stores may still hold sub-hour duplicates, so heal them first.
+  const entries = healEntries(store.entries)
+  const dailyKey = (e, day) => JSON.stringify([e.environmentId,canonicalDriver(e.provider),day])
   const daily = new Set()
   if (range !== '24h') {
-    for (const e of store.entries) if (!e.hourStart && e.day >= start && e.day <= today) daily.add(entryKey(e))
+    for (const e of entries) if (!e.hourStart && e.day >= start && e.day <= today) daily.add(dailyKey(e,e.day))
   }
-  for (const e of store.entries) {
+  for (const e of entries) {
     const provider = canonicalDriver(e.provider)
     if (e.environmentId !== store.environmentId || hidden.has(provider) || (selected !== 'all' && selected !== provider)) continue
     const instant = e.hourStart ? Date.parse(e.hourStart) : null
@@ -255,7 +314,7 @@ export function queryHistory(store, {
       if (instant === null || instant < now - DAY) continue
     } else {
       if (day < start || day > today) continue
-      if (instant !== null && daily.has(entryKey({...e,day,hourStart:null}))) continue
+      if (instant !== null && daily.has(dailyKey(e,day))) continue
     }
     const key = e[field]
     if (!key) unattributedTokens += tokens(e)

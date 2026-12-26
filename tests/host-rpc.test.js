@@ -23,7 +23,11 @@ test('new preferences are sanitized and bounded',()=>{
 
 test('range aliases preserve existing windows',()=>{
   const now=Date.UTC(2026,4,20,12)
-  for(const [a,b] of [['day','24h'],['week','7d'],['month','30d']]) assert.deepEqual(buildUsageInput(a,now),buildUsageInput(b,now))
+  const day=buildUsageInput('day',now)
+  assert.equal(day.resolution,'day')
+  assert.equal(day.sinceDay,day.untilDay)
+  assert.equal(buildUsageInput('24h',now).resolution,'hour')
+  for(const [a,b] of [['week','7d'],['month','30d']]) assert.deepEqual(buildUsageInput(a,now),buildUsageInput(b,now))
   assert.equal(buildUsageInput('90d',now).resolution,'day')
 })
 

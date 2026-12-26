@@ -1,6 +1,7 @@
 import test,{before,after} from 'node:test'
 import assert from 'node:assert/strict'
 import {pathToFileURL} from 'node:url'
+import {buildSync} from 'esbuild'
 import {chromium} from 'playwright-core'
 import {mountHost,checkBurst} from './host.mjs'
 import {TABS} from '../src/grid.js'
@@ -21,6 +22,147 @@ const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const tab=(page,id)=>page.locator('[data-tab="'+id+'"]').click()
 const state=page=>page.evaluate(()=>window.metrics())
 const history=page=>page.evaluate(()=>readStored('history-v1-test'))
+
+// Exercise the source against a clipped chat column without rebuilding the release bundle.
+const chatFixture=buildSync({stdin:{resolveDir:process.cwd(),loader:'jsx',contents:`
+  import React from 'react'
+  import {createRoot} from 'react-dom/client'
+  import {UsageMonitorOverlay} from './src/overlay.jsx'
+  localStorage.setItem('t3-usage-monitor:prefs-v2',JSON.stringify({lang:'en',checkUpdates:false}))
+  const root=createRoot(document.querySelector('#root'))
+  const providers=['codex','pi','opencode','cursor'].map((driver,i)=>({
+    driver,instanceId:driver,displayName:i?'Profile '+i:' cOdEx ',enabled:true,
+    usageLimits:i===0?null:{checkedAt:new Date().toISOString(),windows:[
+      {id:'5h',kind:'session',usedPercent:20},{id:'7d',kind:'weekly',usedPercent:30}
+    ]}
+  }))
+  root.render(<UsageMonitorOverlay environmentId="chat" providers={providers} contextWindow={{usedPercentage:25}}/>)
+  window.teardown=()=>root.unmount()
+`},bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
+
+async function chatPage(t) {
+  const page=await fixture(t)
+  const origin='https://monitor.test/'
+  await page.route(origin,route=>route.fulfill({contentType:'text/html',body:`<!doctype html>
+    <style>
+      body {margin:0;--workspace-topbar-height:40px}
+      [data-chat-header] {display:flex;align-items:center;height:var(--workspace-topbar-height);-webkit-app-region:drag}
+      [data-workspace-titlebar-controls] {position:fixed;right:12px;top:0;width:112px;height:40px}
+      [contenteditable],textarea {position:fixed;bottom:12px;left:12px}
+    </style>
+    <div data-workspace-titlebar-controls></div>
+    <div style="height:40px;overflow:hidden">
+      <header data-chat-header><div style="min-width:0;flex:1;overflow:clip">Thread title</div>
+        <div data-usage-monitor-slot></div>
+      </header>
+    </div>
+    <textarea aria-label="Other input" style="left:300px"></textarea>
+    <div contenteditable="true">Chat composer</div><div id="root"></div>`}))
+  await page.goto(origin)
+  await page.addStyleTag({path:'src/styles.css'})
+  await page.addScriptTag({content:chatFixture})
+  await page.locator('[data-usage-monitor-slot] .tm-pill').waitFor()
+  return page
+}
+
+test('compact bar fits the header, floats while dragging or positioned, and docks again on reset',async t=>{
+  const page=await chatPage(t)
+  const pill=page.locator('[data-chat-header] .tm-pill')
+  const chipCount=await pill.locator('.tm-chip').count()
+  assert.ok(chipCount>0)
+  await page.setViewportSize({width:1280,height:850})
+  await page.waitForFunction(n=>document.querySelectorAll('[data-chat-header] .tm-chip').length>n,chipCount)
+  for(const width of [1280,410]){
+    await page.setViewportSize({width,height:850})
+    if(width===410)await page.waitForFunction(()=>document.querySelectorAll('[data-chat-header] .tm-chip').length===1)
+    const box=await pill.boundingBox()
+    assert.ok(box.y>=0&&box.y+box.height<=40&&Math.abs(box.y+box.height/2-20)<1)
+    assert.ok(box.x+box.width<=(await page.locator('[data-workspace-titlebar-controls]').boundingBox()).x)
+    assert.deepEqual(await pill.evaluate(el=>[getComputedStyle(el).flexWrap,getComputedStyle(el).webkitAppRegion,el.scrollWidth<=el.clientWidth]),['nowrap','no-drag',true])
+  }
+  await page.setViewportSize({width:710,height:1100})
+  await pill.locator('.tm-chip').first().click()
+  const panel=page.locator('.tm-overlay .tm-panel')
+  assert.equal((await panel.boundingBox()).y,46)
+  assert.equal(await page.locator('header .tm-panel').count(),0)
+  await button(page,'Settings').click()
+  await button(page,'Drag mode').click()
+  await page.locator('.tm-overlay .tm-pill').waitFor()
+  const drag=await page.locator('.tm-drag-bar').boundingBox()
+  await page.mouse.move(drag.x+12,drag.y+10)
+  await page.mouse.down()
+  await page.mouse.move(drag.x+40,drag.y+35)
+  await page.mouse.up()
+  await button(page,'Done').click()
+  await button(page,'Collapse').click()
+  await page.locator('.tm-overlay .tm-pill').click()
+  await button(page,'Settings').click()
+  await button(page,'Reset position').click()
+  await button(page,'Collapse').click()
+  await pill.waitFor()
+  await page.locator('[data-usage-monitor-slot]').evaluate(el=>el.remove())
+  await page.locator('[data-chat-header] > .tm-header-dock .tm-pill').waitFor()
+  await page.locator('[data-chat-header]').evaluate(el=>el.remove())
+  await page.locator('.tm-overlay .tm-pill').waitFor()
+  await page.evaluate(()=>{
+    const header=document.createElement('header')
+    header.dataset.chatHeader=''
+    document.body.prepend(header)
+  })
+  await page.locator('.tm-header-dock .tm-pill').waitFor()
+  await page.evaluate(()=>teardown())
+  assert.equal(await page.locator('.tm-header-dock').count(),0)
+})
+
+test('Escape restores the last chat editor after a chip click and outside clicks keep their own focus',async t=>{
+  const page=await chatPage(t)
+  const editor=page.locator('[contenteditable=true]')
+  const chip=page.locator('.tm-pill .tm-chip').first()
+  await editor.focus()
+  await chip.click()
+  await page.keyboard.press('Escape')
+  await chip.waitFor()
+  await page.keyboard.type('!')
+  assert.ok(await editor.evaluate(el=>document.activeElement===el&&el.textContent.includes('!')))
+  await chip.click()
+  await page.locator('textarea').click()
+  await chip.waitFor()
+  assert.ok(await page.locator('textarea').evaluate(el=>document.activeElement===el))
+  await chip.click()
+  await page.locator('textarea').evaluate(el=>el.remove())
+  await page.keyboard.press('Escape')
+  await chip.waitFor()
+  assert.ok(await editor.evaluate(el=>document.activeElement===el))
+  await editor.evaluate(el=>el.remove())
+  await chip.click()
+  await page.keyboard.press('Escape')
+  await chip.waitFor()
+  assert.ok(await page.evaluate(()=>document.activeElement.matches('.tm-pill button')))
+})
+
+test('Accounts separates metadata from controls and shows driver and group names only once',async t=>{
+  const page=await chatPage(t)
+  await page.locator('.tm-chip').first().click()
+  await tab(page,'accounts')
+  const empty=page.locator('.tm-tracked section').filter({hasText:'Codex'})
+  assert.equal(await empty.locator('header em').count(),0)
+  assert.equal(await empty.locator('small').innerText(),'No quota data')
+  const actions=empty.locator('.tm-account-actions')
+  const show=actions.getByRole('checkbox',{name:/Show · codex/i})
+  assert.ok(await show.isChecked())
+  assert.deepEqual(await show.evaluate(el=>{
+    const style=getComputedStyle(el.closest('label'))
+    return [style.display,style.alignItems,style.gap]
+  }),['flex','center','6px']) // A flex item blockifies its inline-flex display.
+  const meta=await empty.locator('small').boundingBox()
+  assert.ok((await actions.boundingBox()).x>=meta.x+meta.width+12)
+  assert.ok(await button(actions,'Remove profile snapshot').isVisible())
+  const account=page.locator('.tm-tracked section').filter({hasText:'Profile 1'})
+  assert.equal(await account.locator('header em').innerText(),'Profile 1')
+  assert.equal(await account.locator('.tm-pool').first().evaluate(el=>getComputedStyle(el).display),'inline-flex')
+  assert.ok(await account.locator('.tm-pool input').first().isChecked())
+  assert.deepEqual(await account.locator('.tm-reading > span:first-child').allTextContents(),['5h','7d'])
+})
 
 test('offline Monitor renders every tab, account filters, run metrics and full history without network access',async t=>{
   const page=await fixture(t)

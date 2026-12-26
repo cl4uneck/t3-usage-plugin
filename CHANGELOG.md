@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.9.2]
+
+- Docked the compact usage bar inside the T3 Code chat header with automatic spacing for titlebar controls, draggable header whitespace, and one-click reset from floating mode.
+- Fixed History token and cost totals growing when switching between `Day`, `24h`, `7d`, `30d`, and `90d` ranges, and added automatic cleanup of previously duplicated local history entries on load.
+- Cleaned up **Accounts** tab spacing, checkbox alignment, right-aligned actions, and duplicate provider/group labels.
+- Tightened privacy filtering across all local history store and JSON/CSV export fields while preserving model identifiers.
+- Pressing `Escape` to close the panel now returns focus to the active chat composer.
+- Updated the T3 Code version mismatch badge to alert on both older and newer T3 Code versions relative to the selected frontend.
+- Improved standalone REST test stability.
+
 ## [0.9.1]
 
 - Fixed hardcoded `0.3.0` version string in the Custom Frontend overlay, monitor, preview, and MCP server info so update checks compare against the actual packaged release version.

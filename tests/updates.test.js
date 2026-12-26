@@ -82,3 +82,19 @@ test('T3 nightlies sort by date and build but are never monitor releases',()=>{
   assert.equal(compareVersions(versions[1],'0.1.17'),null)
   assert.equal(selectLatestRelease([release(versions[1])],'0.1.17',true),null)
 })
+
+test('T3 version mismatch is bidirectional and ignores equal or invalid versions',async()=>{
+  const {buildSync}=await import('esbuild')
+  const code=buildSync({entryPoints:['./src/host.jsx'],format:'esm',bundle:true,write:false,platform:'node'}).outputFiles[0].text
+  const {isT3VersionMismatch}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  assert.deepEqual(isT3VersionMismatch('0.1.18','0.1.19'),{builtFor:'0.1.18',running:'0.1.19'})
+  assert.deepEqual(isT3VersionMismatch('0.1.18','0.1.17'),{builtFor:'0.1.18',running:'0.1.17'})
+  assert.deepEqual(isT3VersionMismatch(' v0.1.18 ','v0.1.17'),{builtFor:'0.1.18',running:'0.1.17'})
+  assert.deepEqual(isT3VersionMismatch('0.1.18','0.1.18-nightly.20261227.0100'),{builtFor:'0.1.18',running:'0.1.18-nightly.20261227.0100'})
+  assert.equal(isT3VersionMismatch('0.1.18','0.1.18'),null)
+  assert.equal(isT3VersionMismatch('0.1.18','v0.1.18'),null)
+  for(const invalid of [null,undefined,'',42,{},'invalid','0.1','0.1.18-nightly.1234.1']) {
+    assert.equal(isT3VersionMismatch('0.1.18',invalid),null)
+    assert.equal(isT3VersionMismatch(invalid,'0.1.18'),null)
+  }
+})

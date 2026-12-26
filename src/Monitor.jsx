@@ -28,6 +28,16 @@ const tabs={
 const toggle=(values,key)=>values.includes(key)?values.filter(value=>value!==key):[...values,key]
 const noop=()=>{}
 const viewport=()=>({width:window.innerWidth,height:window.innerHeight})
+const editorSelector='[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],textarea'
+const hostEditor=element=>element?.isConnected&&element.matches(editorSelector)&&
+  !element.closest('.tm-shell,[inert],[hidden]')&&!element.disabled&&!element.readOnly&&
+  element.getClientRects().length>0&&getComputedStyle(element).visibility==='visible'
+
+function findEditor(previous) {
+  if(hostEditor(previous))return previous
+  const editors=[...document.querySelectorAll(editorSelector)].filter(hostEditor)
+  return editors.find(el=>el.closest('[data-chat-composer-stack]'))??editors[0]
+}
 
 export function safeTop(inHost) {
   const bottom=document.querySelector('[data-chat-header]')?.getBoundingClientRect().bottom
@@ -50,21 +60,71 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
   const [screen,resize]=useState(()=>typeof window==='undefined'?{width:1024,height:768}:viewport())
   const [draft,move]=useState(null)
   const [minY,setMinY]=useState(()=>safeTop(inHost))
+  const [dock,setDock]=useState(null)
+  const [dockWidth,setDockWidth]=useState(0)
+  const docking=inHost&&!position&&!dragMode
   const origin=useRef(null)
-  useEffect(()=>{
-    const update=()=>{resize(viewport());setMinY(safeTop(inHost))}
+  useLayoutEffect(()=>{
+    let header=null,slot=null,fallback=null,controls=[]
+    const update=()=>{
+      resize(viewport())
+      setMinY(safeTop(inHost))
+      if(!slot)return
+      // Titlebar controls can be fixed to the workspace root or absolute in the chat column.
+      const rect=header.getBoundingClientRect()
+      const right=rect.right-parseFloat(getComputedStyle(header).paddingRight)
+      const inset=controls.reduce((space,control)=>{
+        const box=control.getBoundingClientRect()
+        return box.width&&box.bottom>rect.top&&box.top<rect.bottom&&box.right>rect.left
+          ?Math.max(space,right-box.left+8):space
+      },0)
+      slot.style.setProperty('--tm-controls-inset',Math.ceil(inset)+'px')
+      setDockWidth(slot.clientWidth)
+    }
     window.addEventListener('resize',update)
-    let header=null
     const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(update):null
     const bind=()=>{
-      const next=document.querySelector('[data-chat-header]')
-      if(next!==header){observer?.disconnect();header=next;if(header&&observer){try{observer.observe(header,{box:'border-box'})}catch{observer.observe(header)}}update()}
+      observer?.disconnect()
+      slot?.style.removeProperty('--tm-controls-inset')
+      header=document.querySelector('[data-chat-header]')
+      controls=docking&&header?[...document.querySelectorAll('[data-workspace-titlebar-controls]')]:[]
+      slot=docking&&header?header.querySelector('[data-usage-monitor-slot]'):null
+      if(slot||fallback?.parentElement!==header){
+        fallback?.remove()
+        fallback=null
+      }
+      if(docking&&header&&!slot){
+        if(!fallback){
+          fallback=document.createElement('div')
+          fallback.className='tm-header-dock'
+          header.appendChild(fallback)
+        }
+        slot=fallback
+      }
+      setDock(slot)
+      if(observer)for(const node of [header,slot,...controls].filter(Boolean)){
+        try{observer.observe(node,{box:'border-box'})}catch{observer.observe(node)}
+      }
+      update()
     }
-    const mutations=typeof MutationObserver!=='undefined'?new MutationObserver(bind):null
-    mutations?.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['data-chat-header']})
+    // Avoid rescanning the workspace on every streaming message or monitor update.
+    const attributes=['data-chat-header','data-usage-monitor-slot','data-workspace-titlebar-controls']
+    const markers=attributes.map(key=>'['+key+']').join(',')
+    const relevant=node=>node.nodeType===1&&(node.matches(markers)||node.querySelector(markers))
+    const mutations=typeof MutationObserver!=='undefined'?new MutationObserver(records=>{
+      if((slot&&!slot.isConnected)||records.some(record=>record.type==='attributes'||
+        [...record.addedNodes,...record.removedNodes].some(relevant)))bind()
+    }):null
+    mutations?.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:attributes})
     bind()
-    return ()=>{window.removeEventListener('resize',update);observer?.disconnect();mutations?.disconnect()}
-  },[inHost])
+    return ()=>{
+      window.removeEventListener('resize',update)
+      observer?.disconnect()
+      mutations?.disconnect()
+      slot?.style.removeProperty('--tm-controls-inset')
+      fallback?.remove()
+    }
+  },[inHost,docking])
   useLayoutEffect(()=>{
     const element=shell.current
     const place=()=>{
@@ -101,7 +161,7 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
     },
     onLostPointerCapture(){origin.current=null;move(null)}
   }
-  return {handlers,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
+  return {handlers,dock:docking?dock:null,dockWidth,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
 }
 
 function Bar({rows,items,maxVisible,now,lang,colorThresholds,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}) {
@@ -231,7 +291,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
     [widgetLayout,gridPreset])
   useEffect(()=>{if(!enableSecondaryWindow){pop(false);setBlocked(false)}},[enableSecondaryWindow])
   const isUsed=used??mergedPrefs.showUsed
-  const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&inHost)
+  const {handlers,dock,dockWidth,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&inHost)
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const rows=useQuotas(data,now)
@@ -256,8 +316,17 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   const compactTokens=new Intl.NumberFormat(lang,{notation:'compact',maximumFractionDigits:1})
   const tokenSummary=validUsed&&validMax?compactTokens.format(usedTokens)+' / '+compactTokens.format(maxTokens):null
   const restoreFocusOnClose=useRef(true)
-  const close=(restoreFocus=true)=>{
+  const lastEditor=useRef(null),returnToEditor=useRef(false)
+  useEffect(()=>{
+    if(!inHost)return
+    const remember=()=>{if(hostEditor(document.activeElement))lastEditor.current=document.activeElement}
+    remember()
+    document.addEventListener('focusin',remember,true)
+    return ()=>document.removeEventListener('focusin',remember,true)
+  },[inHost])
+  const close=(restoreFocus=true,escape=false)=>{
     restoreFocusOnClose.current=restoreFocus
+    returnToEditor.current=escape&&inHost
     drag(false)
     configure(false)
     expand(false)
@@ -269,7 +338,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
     dismiss:()=>setPrefs({dismissedT3Update:t3UpdateInfo.running})})
   const show=(openSettings=false)=>{
     const focused=document.activeElement
-    lastTriggerRef.current=focused?.closest('.tm-pill')&&shell.current.contains(focused)?focused:null
+    lastTriggerRef.current=openBtnRef.current?.closest('.tm-pill')?.contains(focused)?focused:null
     if(!popped) {
       choose('all')
       setAccount('all')
@@ -288,7 +357,10 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
     if(from===view||(view==='bar'&&!restoreFocusOnClose.current))return
     function focusTarget() {
       let target
-      if(view==='bar')target=from!=='drag'&&lastTriggerRef.current?.isConnected?lastTriggerRef.current:openBtnRef.current
+      if(view==='bar'){
+        if(returnToEditor.current)target=findEditor(lastEditor.current)
+        target??=from!=='drag'&&lastTriggerRef.current?.isConnected?lastTriggerRef.current:openBtnRef.current
+      }
       else if(view==='drag')target=doneBtnRef.current
       else if(view==='settings')target=from==='drag'?dragBtnRef.current:settingsBtnRef.current
       else target=from==='bar'?collapseButton.current:settingsBtnRef.current
@@ -297,7 +369,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
     // Restore before paint, then account for the browser's pointerdown focus action.
     focusTarget()
     const frame=requestAnimationFrame(()=>{
-      if(!shell.current?.contains(document.activeElement))focusTarget()
+      if(document.activeElement===document.body)focusTarget()
     })
     return ()=>cancelAnimationFrame(frame)
   },[view])
@@ -309,7 +381,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
       e.stopPropagation()
       if(dragMode)drag(false)
       else if(settings)configure(false)
-      else close()
+      else close(true,true)
     }
     const outside=e=>{if(!shell.current?.contains(e.target))close(false)}
     document.addEventListener('keydown',escape)
@@ -375,15 +447,26 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
       ?<HistorySource {...{environmentId,useUsageView,range,now}} retentionDays={mergedPrefs.historyRetentionDays}>{renderContent}</HistorySource>
       :renderContent()}
   </TabBoundary>
-  return <div ref={shell} lang={lang} className={'tm-shell tm-size-'+mergedPrefs.size+' tm-'+theme+(compact?' tm-compact':'')}
-    style={{'--tm-opacity':mergedPrefs.opacity/100}}>
+  const docked=compact&&dock
+  const shellClass='tm-shell tm-size-'+mergedPrefs.size+' tm-'+theme+(compact?' tm-compact':'')
+  const shellStyle={'--tm-opacity':mergedPrefs.opacity/100}
+  // Reserve the opener and overflow button, then fit updates, context and extra providers.
+  const chipWidth=155,updateWidth=120,contextWidth=110
+  const room=docked?dockWidth-70:Infinity
+  const visibleUpdates=updates.slice(0,Math.max(0,Math.floor((room-chipWidth)/updateWidth)))
+  const remaining=room-visibleUpdates.length*updateWidth
+  const showContext=context!==null&&remaining>=chipWidth+contextWidth
+  const capacity=Math.max(1,Math.floor((remaining-(showContext?contextWidth:0))/chipWidth))
+  const bar=<Bar items={providerBarItems(available,hiddenDrivers,isUsed,lang)} rows={available}
+    maxVisible={Math.min(maxVisible,capacity)} context={showContext?context:null} updates={visibleUpdates}
+    {...{now,lang,isUsed,colorThresholds,tokenTitle,compact,dragMode,openBtnRef,show}}/>
+  return <div ref={shell} lang={lang} className={shellClass} style={shellStyle}>
     {dragMode&&<div className="tm-drag-bar" data-drag-mode="true" {...handlers}>
       <GripHorizontal size={16}/>{local('Перетащи строку','Drag the bar','拖动栏')}
       <button onClick={()=>setPrefs({position:null})}>{t.resetPosition}</button>
       <button ref={doneBtnRef} onClick={()=>drag(false)}>{t.done}</button>
     </div>}
-    <Bar items={providerBarItems(available,hiddenDrivers,isUsed,lang)} rows={available}
-      {...{maxVisible,now,lang,isUsed,colorThresholds,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}}/>
+    {docked?createPortal(<div lang={lang} className={'t3-monitor tm-docked '+shellClass} style={shellStyle}>{bar}</div>,dock):bar}
     {(!compact||detached)&&<div hidden={compact} className={compact?undefined:'tm-panel'} role="region" aria-label={local('Монитор T3','T3 Monitor','T3 监视器')}>
       <div className="tm-top"><div className="tm-logo"><Activity size={21} strokeWidth={2.4}/></div>
         <h2>{settings?t.settings:'Usage Monitor'}</h2><span className="tm-tag">{example?t.demo:t.t3}</span>
