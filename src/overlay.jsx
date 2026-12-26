@@ -5,6 +5,7 @@ import {useProfilePrefs,detectCapabilities,buildUsageInput,adaptUsageView,useClo
 import {getStored,setStored,revertStoredCache,useStored,useStorageHealth,getStorageHealth,clearStorageHealth} from './storage.js'
 import {createHistoryStore,historyStorageKey,mergeHistoryBuckets,pruneHistory,restoreHistoryJson} from './historyStore.js'
 import {detectPopoutSupport} from './popout.jsx'
+import {APP_VERSION} from './version.js'
 
 function HistoryJournal({environmentId,retentionDays,history,now,children}) {
   const key=historyStorageKey(environmentId)
@@ -98,7 +99,7 @@ export function UsageMonitorOverlay({
   runEvents=null,
   builtForT3Version=null,
   runningT3Version=null,
-  currentVersion='0.3.0',
+  currentVersion=APP_VERSION,
 }) {
   if(embedded) return null
   return <Live key={environmentId}

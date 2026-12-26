@@ -1,8 +1,10 @@
 import {publish} from '../scripts/publish.mjs'
 import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {releaseInfo, releaseNotes} from '../scripts/release.mjs'
+import {APP_VERSION} from '../src/version.js'
 
 function files(version) {
   const repo='https://github.com/cl4uneck/t3-usage-plugin'
@@ -108,4 +110,12 @@ test('rejected release never sends a write request', () => {
     assert.throws(state.run)
     assert.equal(state.writes, 0)
   }
+})
+
+test('APP_VERSION matches package.json and is embedded in dist/usage-monitor.mjs', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(APP_VERSION, pkg.version)
+  const bundle = readFileSync(new URL('../dist/usage-monitor.mjs', import.meta.url), 'utf8')
+  assert.ok(bundle.includes('"' + APP_VERSION + '"') || bundle.includes("'" + APP_VERSION + "'"))
+  assert.ok(!bundle.includes('"0.3.0"') && !bundle.includes("'0.3.0'"))
 })

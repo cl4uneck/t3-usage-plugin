@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.9.1]
+
+- Fixed hardcoded `0.3.0` version string in the Custom Frontend overlay, monitor, preview, and MCP server info so update checks compare against the actual packaged release version.
+- Added automated `src/version.js` synchronization and verification during release checks.
+
 ## [0.9.0]
 
 - Expanded the panel into five tabs: **Overview**, **Accounts**, **History**, **Agents**, and **Report**.

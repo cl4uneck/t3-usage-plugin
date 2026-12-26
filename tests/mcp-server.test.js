@@ -7,6 +7,7 @@ import {createMcpServer, createResilientSnapshotReader} from '../daemon/mcp.js'
 import {buildContractFixture, invokeMcpTool, listVisibleMcpTools, toContractResponse} from '../core/projection.js'
 
 const contract = file => JSON.parse(readFileSync(new URL('../docs/api/' + file + '.json', import.meta.url)))
+const {version: packageVersion} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const examples = contract('examples')
 const {tools} = contract('mcp-tools')
 const minimal = {scopes:['quota:read', 'advice:read'], allowedEnvironments:['local']}
@@ -60,7 +61,7 @@ for (const [protocolVersion, framed] of [['2024-11-05', true], ['2025-03-26', fa
     const client = session(t, {getPermissions:() => permissions, getSnapshot:() => snapshot})
     const init = await client.ask(rpc('initialize', {protocolVersion, capabilities:{},
       clientInfo:{name:'client', version:'1'}}, 0), framed)
-    assert.deepEqual(init.result, {protocolVersion, serverInfo:{name:'t3-usage-monitor', version:'0.3.0'},
+    assert.deepEqual(init.result, {protocolVersion, serverInfo:{name:'t3-usage-monitor', version:packageVersion},
       capabilities:{tools:{listChanged:true}}})
     client.send(rpc('notifications/initialized'), framed)
     const list = async id => (await client.ask(rpc('tools/list', {}, id), framed)).result.tools

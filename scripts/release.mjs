@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url'
 
 const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:alpha|beta|rc)\.[1-9]\d*)?$/
 const frontendPath = 't3/usage-monitor.json'
+const versionPath = 'src/version.js'
 const repository = 'https://github.com/cl4uneck/t3-usage-plugin'
 
 function frontendUrl(version, t3Version) {
@@ -69,9 +70,16 @@ function main([mode, value, ...extra]) {
     pkg.version = lock.version = lock.packages[''].version = value
     releaseInfo(...data)
     manifests.forEach((path, index) => writeFileSync(path, JSON.stringify(data[index], null, 2) + '\n'))
+    writeFileSync(versionPath, "export const APP_VERSION = '" + value + "'\n")
     return
   }
   const {version, prerelease} = releaseInfo(data[0], data[1], data[2], value)
+  if (existsSync(versionPath)) {
+    const match = readFileSync(versionPath, 'utf8').match(/export\s+const\s+APP_VERSION\s*=\s*['"]([^'"]+)['"]/)
+    if (!match || match[1] !== version) {
+      throw new Error('APP_VERSION mismatch in ' + versionPath + ': expected ' + version + ', found ' + (match?.[1] ?? 'none'))
+    }
+  }
   if (mode === 'notes' && !value) throw new Error('Missing release tag')
   const notes = releaseNotes(readFileSync('CHANGELOG.md', 'utf8').replaceAll('\r\n', '\n'), version)
   if (mode === 'notes') {

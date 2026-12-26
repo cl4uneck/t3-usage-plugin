@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url'
 import {invokeMcpTool, listVisibleMcpTools, toContractResponse} from '../core/projection.js'
 
 const {tools} = JSON.parse(readFileSync(new URL('../docs/api/mcp-tools.json', import.meta.url), 'utf8'))
+const {version: packageVersion} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const catalog = new Map(tools.map(tool => [tool.name, tool]))
 const revisions = ['2024-11-05', '2025-03-26']
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -205,7 +206,7 @@ export function createMcpServer({getSnapshot, getPermissions, onRevoked, protoco
     if (method === 'initialize') {
       const preferred = revisions.includes(protocolVersion) ? protocolVersion : revisions.at(-1)
       const version = revisions.includes(params.protocolVersion) ? params.protocolVersion : preferred
-      return {result:{protocolVersion:version, serverInfo:{name:'t3-usage-monitor', version:'0.3.0'},
+      return {result:{protocolVersion:version, serverInfo:{name:'t3-usage-monitor', version:packageVersion},
         capabilities:{tools:{listChanged:true}}}}
     }
     if (method === 'ping') return {result:{}}

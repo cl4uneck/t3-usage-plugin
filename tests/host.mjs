@@ -1,5 +1,10 @@
 ﻿import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {buildSync} from 'esbuild'
+
+const currentVersion=JSON.parse(readFileSync('package.json','utf8')).version
+const nextVersion=currentVersion.replace(/\d+$/,n=>Number(n)+1)
+const esc=s=>s.replaceAll('.','\\.')
 
 const fixture=buildSync({stdin:{contents:`
   import React from 'react'
@@ -127,11 +132,11 @@ export async function checkLifecycle(page) {
   assert.match(await pill.innerText(),/Контекст/)
   assert.equal((await pill.innerText()).match(/Контекст/g)?.length,1)
   await checkBurst(page,'compact')
-  await page.evaluate(()=>writeStored('update-check-v1',{status:'ok',checkedAt:Date.now(),
-    latest:{version:'0.3.1',tag:'v0.3.1',prerelease:true,checkedAt:Date.now()}}))
+  await page.evaluate(version=>writeStored('update-check-v1',{status:'ok',checkedAt:Date.now(),
+    latest:{version,tag:'v'+version,prerelease:true,checkedAt:Date.now()}}),nextVersion)
   await pill.locator('.tm-update-btn').click()
   await page.locator('.tm-settings').waitFor()
-  assert.match(await page.locator('.tm-updates').innerText(),/v0\.3\.1/)
+  assert.match(await page.locator('.tm-updates').innerText(),new RegExp('v'+esc(nextVersion)))
   await click('Скрыть')
   await click('Свернуть')
   assert.equal(await page.locator('.tm-panel').count(),0)
@@ -275,7 +280,7 @@ export async function checkLifecycle(page) {
     await page.evaluate(()=>window.teardown())
     assert.deepEqual(await page.evaluate(()=>({timers:metrics().timers,subscriptions:metrics().subscriptions})),{timers:0,subscriptions:0})
   }
-  await mountHost(page,{releaseStatus:'pending',releasePayload:[{tag_name:'v0.3.1'}]})
+  await mountHost(page,{releaseStatus:'pending',releasePayload:[{tag_name:'v'+nextVersion}]})
   await page.evaluate(()=>{window.teardown();window.mount()})
   assert.equal((await page.evaluate(()=>metrics())).fetchCalls,1)
   assert.equal(await page.evaluate(()=>window.pendingSignal?.aborted),false)
@@ -320,32 +325,32 @@ export async function checkHostResilience(page) {
 
 export async function checkUpdates(page) {
   await mountHost(page,{releaseStatus:'pending'})
-  const newer=await page.evaluate(()=>{
+  const newer=await page.evaluate(version=>{
     const checkedAt=Date.now()+1000
-    const success={status:'ok',checkedAt,latest:{version:'0.3.1',tag:'v0.3.1',prerelease:true,checkedAt}}
+    const success={status:'ok',checkedAt,latest:{version,tag:'v'+version,prerelease:true,checkedAt}}
     writeStored('update-check-v1',success)
     window.failFetch()
     return success
-  })
+  },nextVersion)
   await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)))
   assert.deepEqual(await page.evaluate(()=>readStored('update-check-v1')),newer)
   await page.evaluate(()=>window.teardown())
-  await mountHost(page,{releasePayload:[{tag_name:'v0.3.1',prerelease:true,draft:false}]})
-  const badge=page.getByRole('button',{name:'↑ v0.3.1',exact:true})
+  await mountHost(page,{releasePayload:[{tag_name:'v'+nextVersion,prerelease:true,draft:false}]})
+  const badge=page.getByRole('button',{name:'↑ v'+nextVersion,exact:true})
   await badge.waitFor()
   await badge.click()
   await page.locator('.tm-settings').waitFor()
   await page.getByRole('button',{name:'Скрыть',exact:true}).click()
   await page.getByRole('button',{name:'Свернуть',exact:true}).click()
   assert.equal(await badge.count(),0)
-  assert.equal(await page.evaluate(()=>readStored('prefs-v2').dismissedUpdate),'0.3.1')
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').dismissedUpdate),nextVersion)
   await page.evaluate(()=>window.teardown())
-  await mountHost(page,{releasePayload:[{tag_name:'v0.3.1'}],builtForT3Version:'0.1.18',runningT3Version:'0.1.19'})
+  await mountHost(page,{releasePayload:[{tag_name:'v'+nextVersion}],builtForT3Version:'0.1.18',runningT3Version:'0.1.19'})
   const t3Badge=page.getByRole('button',{name:'T3 v0.1.19',exact:true})
   await badge.waitFor()
   await t3Badge.click()
   const section=page.locator('.tm-updates')
-  assert.match(await section.innerText(),/v0\.3\.0/)
+  assert.match(await section.innerText(),new RegExp('v'+esc(currentVersion)))
   assert.match(await section.innerText(),/v0\.1\.18/)
   assert.match(await section.innerText(),/View → Restore Bundled Frontend/)
   assert.equal(await section.locator('a').getAttribute('href'),'https://github.com/cl4uneck/t3-usage-plugin/releases')
@@ -366,7 +371,7 @@ export async function checkUpdates(page) {
   await page.evaluate(()=>window.teardown())
   for(const status of [429,'error']) {
     await mountHost(page,{releaseStatus:status})
-    assert.equal(await page.getByText(/↑\s*v0\.3\.1/).count(),0)
+    assert.equal(await page.getByText(new RegExp('↑\\s*v'+esc(nextVersion))).count(),0)
     assert.equal((await page.evaluate(()=>metrics())).fetchCalls,1)
     await page.evaluate(()=>window.teardown())
   }

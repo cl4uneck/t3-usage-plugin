@@ -19,6 +19,7 @@ import {ProviderIcon} from './ProviderIcon.jsx'
 import {Settings,Visibility} from './Settings.jsx'
 import {DEFAULT_PREFS} from './host'
 import {TabBoundary} from './TabBoundary.jsx'
+import {APP_VERSION} from './version.js'
 
 const tabs={
   overview:[Layers,'tabOverview','quotas'],accounts:[Orbit,'tabAccounts','providers'],
@@ -202,7 +203,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,t3UpdateInfo=null,
   onRefresh,refreshing=false,canRefresh=!!onRefresh,refreshError,onRemoveAccount,storageHealth,onClearStorageHealth,
   activeAccountId=data.activeAccountId??data.providerInstanceId,runEvents=data.runEvents,historyStore,onRestoreJson,
-  inHost=false,environmentId,useUsageView,currentVersion='0.3.0',capabilities=null}) {
+  inHost=false,environmentId,useUsageView,currentVersion=APP_VERSION,capabilities=null}) {
   const [open,expand]=useState(initialOpen)
   const [settings,configure]=useState(false)
   const [dragMode,drag]=useState(false)
