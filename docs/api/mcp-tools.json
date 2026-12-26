@@ -1,0 +1,2322 @@
+{
+  "tools": [
+    {
+      "name": "list_providers",
+      "description": "Возможности видимых провайдеров",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "driver": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "limits",
+                      "usage",
+                      "agents",
+                      "forecast",
+                      "resets"
+                    ]
+                  },
+                  "maxItems": 5
+                }
+              },
+              "required": [
+                "provider",
+                "driver",
+                "capabilities"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_available_accounts",
+      "description": "Список профилей. По умолчанию все состояния. Включение не гарантирует наличие квоты.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "enabled",
+              "disabled",
+              "missing"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "account": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "enabled",
+                    "disabled",
+                    "missing"
+                  ]
+                },
+                "quality": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "awaiting",
+                    "unverified",
+                    "expired",
+                    "unavailable"
+                  ]
+                },
+                "checkedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "account",
+                "status",
+                "quality",
+                "checkedAt"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_provider_limits",
+      "description": "Получить известные окна и давность измерений",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "account": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "session",
+              "weekly",
+              "monthly",
+              "other"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "if": {
+                "properties": {
+                  "unit": {
+                    "const": "percent"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "limit": {
+                    "const": 100
+                  },
+                  "remaining": {
+                    "maximum": 100
+                  }
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "eligible": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "quality": {
+                        "const": "fresh"
+                      },
+                      "remainingPercent": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      },
+                      "checkedAt": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "account": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "group": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "window": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "period": {
+                  "type": "string",
+                  "enum": [
+                    "session",
+                    "weekly",
+                    "monthly",
+                    "other"
+                  ]
+                },
+                "quality": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "awaiting",
+                    "unverified",
+                    "expired",
+                    "unavailable"
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "enum": [
+                    "percent",
+                    "usd",
+                    "credits",
+                    "tokens",
+                    "requests"
+                  ]
+                },
+                "remaining": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remainingPercent": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Доля остатка. null без проверенного знаменателя или прямого процента."
+                },
+                "checkedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "resetsAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "eligible": {
+                  "type": "boolean"
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "disabled",
+                      "missing",
+                      "stale",
+                      "unverified",
+                      "partial",
+                      "exhausted",
+                      "below_threshold",
+                      "at_risk",
+                      "paid",
+                      "price_unknown",
+                      "incompatible",
+                      "insufficient_history",
+                      "no_source",
+                      "no_attribution",
+                      "policy_missing",
+                      "no_candidates",
+                      "reset_due",
+                      "unknown_limit",
+                      "disconnected"
+                    ]
+                  },
+                  "maxItems": 20
+                }
+              },
+              "required": [
+                "provider",
+                "account",
+                "group",
+                "window",
+                "period",
+                "quality",
+                "unit",
+                "remaining",
+                "limit",
+                "remainingPercent",
+                "checkedAt",
+                "resetsAt",
+                "eligible",
+                "reasons"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_reset_times",
+      "description": "Отличить ожидаемый сброс от проверенного события",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "account": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "account": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "group": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "window": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "expectedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "scheduled",
+                    "unconfirmed",
+                    "cycle_changed",
+                    "available_again",
+                    "unknown"
+                  ]
+                },
+                "basis": {
+                  "type": "string",
+                  "enum": [
+                    "provider",
+                    "schedule",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "provider",
+                "account",
+                "group",
+                "window",
+                "expectedAt",
+                "observedAt",
+                "state",
+                "basis"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "predict_quota_exhaustion",
+      "description": "Оценить момент исчерпания без запроса к модели",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "account": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "account": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "group": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "window": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "checkedAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "depletionAt": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "risk": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "samples": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "disabled",
+                      "missing",
+                      "stale",
+                      "unverified",
+                      "partial",
+                      "exhausted",
+                      "below_threshold",
+                      "at_risk",
+                      "paid",
+                      "price_unknown",
+                      "incompatible",
+                      "insufficient_history",
+                      "no_source",
+                      "no_attribution",
+                      "policy_missing",
+                      "no_candidates",
+                      "reset_due",
+                      "unknown_limit",
+                      "disconnected"
+                    ]
+                  },
+                  "maxItems": 20
+                }
+              },
+              "required": [
+                "provider",
+                "account",
+                "group",
+                "window",
+                "checkedAt",
+                "depletionAt",
+                "risk",
+                "samples",
+                "reasons"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_usage_summary",
+      "description": "История по драйверу и модели без разбивки по логинам",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "driver": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "range": {
+            "type": "string",
+            "enum": [
+              "24h",
+              "7d",
+              "30d",
+              "90d"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment",
+          "range"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "driver": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "start": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "end": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "uncachedInput": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cacheRead": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cacheWrite": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "output": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "estimatedUsd": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pricing": {
+                  "type": "string",
+                  "enum": [
+                    "estimated",
+                    "partial",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "driver",
+                "model",
+                "start",
+                "end",
+                "uncachedInput",
+                "cacheRead",
+                "cacheWrite",
+                "output",
+                "estimatedUsd",
+                "pricing"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_agent_usage",
+      "description": "Атрибуция токенов для разрешённого запуска",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "run": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "environment",
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "agent": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                },
+                "parent": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "lead",
+                    "child",
+                    "unassigned"
+                  ]
+                },
+                "ownTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "inclusiveTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "attribution": {
+                  "type": "string",
+                  "enum": [
+                    "exact",
+                    "partial",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "agent",
+                "parent",
+                "role",
+                "ownTokens",
+                "inclusiveTokens",
+                "attribution"
+              ]
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "recommend_provider",
+      "description": "Предложить одну подходящую группу без автоматического запуска",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "role": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "complexity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "minRemainingPercent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 25
+          },
+          "allowPaid": {
+            "type": "boolean",
+            "default": false
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          }
+        },
+        "required": [
+          "environment",
+          "role",
+          "complexity"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "if": {
+              "properties": {
+                "verdict": {
+                  "const": "eligible"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "candidate": {
+                  "type": "object"
+                },
+                "validUntil": {
+                  "type": "string"
+                },
+                "policyVersion": {
+                  "type": "string"
+                },
+                "minimumRemainingPercent": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "candidate": {
+                  "type": "null"
+                },
+                "validUntil": {
+                  "type": "null"
+                },
+                "reasons": {
+                  "minItems": 1
+                }
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "eligible",
+                  "blocked",
+                  "unknown"
+                ],
+                "description": "Результат проверки политики и доступных измерений. Не гарантирует завершения задачи."
+              },
+              "candidate": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      },
+                      "account": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      },
+                      "group": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "account",
+                      "group"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minimumRemainingPercent": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "policyVersion": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "validUntil": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "verdict",
+              "candidate",
+              "minimumRemainingPercent",
+              "reasons",
+              "policyVersion",
+              "validUntil"
+            ]
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "check_delegation_budget",
+      "description": "Проверить запас выбранной группы без резерва или запуска",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "role": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "complexity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "minRemainingPercent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 25
+          },
+          "allowPaid": {
+            "type": "boolean",
+            "default": false
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "account": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "group": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          }
+        },
+        "required": [
+          "environment",
+          "role",
+          "complexity",
+          "provider",
+          "account",
+          "group"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "meta": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "type": "integer",
+                "const": 1
+              },
+              "environment": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Псевдоним окружения для данного разрешения."
+              },
+              "epoch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "online",
+                  "disconnected",
+                  "unknown"
+                ]
+              },
+              "coverage": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unavailable"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "nextCursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "environment",
+              "epoch",
+              "sequence",
+              "generatedAt",
+              "source",
+              "coverage",
+              "reasons",
+              "nextCursor"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "if": {
+              "properties": {
+                "verdict": {
+                  "const": "eligible"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "candidate": {
+                  "type": "object"
+                },
+                "validUntil": {
+                  "type": "string"
+                },
+                "policyVersion": {
+                  "type": "string"
+                },
+                "minimumRemainingPercent": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "candidate": {
+                  "type": "null"
+                },
+                "validUntil": {
+                  "type": "null"
+                },
+                "reasons": {
+                  "minItems": 1
+                }
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "eligible",
+                  "blocked",
+                  "unknown"
+                ],
+                "description": "Результат проверки политики и доступных измерений. Не гарантирует завершения задачи."
+              },
+              "candidate": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      },
+                      "account": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      },
+                      "group": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "account",
+                      "group"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "minimumRemainingPercent": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "missing",
+                    "stale",
+                    "unverified",
+                    "partial",
+                    "exhausted",
+                    "below_threshold",
+                    "at_risk",
+                    "paid",
+                    "price_unknown",
+                    "incompatible",
+                    "insufficient_history",
+                    "no_source",
+                    "no_attribution",
+                    "policy_missing",
+                    "no_candidates",
+                    "reset_due",
+                    "unknown_limit",
+                    "disconnected"
+                  ]
+                },
+                "maxItems": 20
+              },
+              "policyVersion": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "validUntil": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "verdict",
+              "candidate",
+              "minimumRemainingPercent",
+              "reasons",
+              "policyVersion",
+              "validUntil"
+            ]
+          }
+        },
+        "required": [
+          "meta",
+          "data"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

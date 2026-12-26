@@ -37,3 +37,21 @@ export function demoSamples(w,now) {
   const rate={'3p-5h':.23,'3p-weekly':.006,'gemini-5h':.07,'codex-5h':.14}[w.key]??.003
   return [60,45,30,15,0].map(m=>({at:now-m*minute,used:w.used-m*rate,reset:w.reset}))
 }
+
+export function demoRunEvents(now) {
+  return [
+    {kind:'total',eventId:'event-root',runId:'run-root',attemptId:'attempt-root',role:'lead',model:'Example Large',tokens:1000,outputTokens:120,costUsd:0.012,includesChildren:true,startedAt:now-12000,firstContentTokenAt:now-11500,completedAt:now-2000,chunks:12,streaming:true},
+    {kind:'total',eventId:'event-child-1',runId:'run-child-1',parentRunId:'run-root',attemptId:'attempt-child-1',role:'subagent',model:'Example Small',tokens:250,outputTokens:45,costUsd:0.002,startedAt:now-9000,firstContentTokenAt:now-8500,completedAt:now-4000,chunks:5,streaming:true},
+    {kind:'total',eventId:'event-child-2',runId:'run-child-2',parentRunId:'run-root',attemptId:'attempt-child-2',role:'subagent',model:'Example Batch',tokens:150,outputTokens:30,costUsd:0.001,startedAt:now-8000,completedAt:now-3000,streaming:false}
+  ]
+}
+
+export function demoHistoryBuckets(now) {
+  const day=86400000
+  return Array.from({length:30},(_,i)=>{
+    const date=new Date(now-i*day).toISOString().slice(0,10)
+    return {provider:i%2?'antigravity':'codex',model:i%2?'Example Small':'Example Large',day:date,
+      uncachedInput:12000+i*200,cacheRead:8000+i*100,cacheWrite:500,output:3000+i*50,
+      reasoningTokens:800+i*10,...(i%2?{costRate:2}:{costSource:'reported',costUsd:0.08+i*0.001})}
+  })
+}

@@ -1,0 +1,339 @@
+{
+  "list_providers": {
+    "arguments": {
+      "environment": "local"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "provider": "p1",
+          "driver": "antigravity",
+          "capabilities": [
+            "limits",
+            "usage",
+            "resets",
+            "forecast"
+          ]
+        }
+      ]
+    }
+  },
+  "list_available_accounts": {
+    "arguments": {
+      "environment": "local",
+      "provider": "p1"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "provider": "p1",
+          "account": "a1",
+          "status": "enabled",
+          "quality": "fresh",
+          "checkedAt": "2026-12-17T09:00:00Z"
+        }
+      ]
+    }
+  },
+  "get_provider_limits": {
+    "arguments": {
+      "environment": "local",
+      "provider": "p1",
+      "account": "a1",
+      "group": "gemini"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "5h",
+          "period": "session",
+          "quality": "fresh",
+          "unit": "percent",
+          "remaining": 100,
+          "limit": 100,
+          "remainingPercent": 100,
+          "checkedAt": "2026-12-17T09:00:00Z",
+          "resetsAt": "2026-12-17T12:00:00Z",
+          "eligible": false,
+          "reasons": [
+            "exhausted"
+          ]
+        },
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "weekly",
+          "period": "weekly",
+          "quality": "fresh",
+          "unit": "percent",
+          "remaining": 0,
+          "limit": 100,
+          "remainingPercent": 0,
+          "checkedAt": "2026-12-17T09:00:00Z",
+          "resetsAt": "2026-12-21T09:00:00Z",
+          "eligible": false,
+          "reasons": [
+            "exhausted"
+          ]
+        }
+      ]
+    }
+  },
+  "get_reset_times": {
+    "arguments": {
+      "environment": "local",
+      "provider": "p1",
+      "account": "a1",
+      "group": "gemini"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "5h",
+          "expectedAt": "2026-12-17T12:00:00Z",
+          "observedAt": null,
+          "state": "scheduled",
+          "basis": "provider"
+        },
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "weekly",
+          "expectedAt": "2026-12-21T09:00:00Z",
+          "observedAt": null,
+          "state": "scheduled",
+          "basis": "provider"
+        }
+      ]
+    }
+  },
+  "predict_quota_exhaustion": {
+    "arguments": {
+      "environment": "local",
+      "provider": "p1",
+      "account": "a1",
+      "group": "gemini"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "unavailable",
+        "reasons": [
+          "insufficient_history",
+          "exhausted"
+        ],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "5h",
+          "checkedAt": "2026-12-17T09:00:00Z",
+          "depletionAt": null,
+          "risk": null,
+          "samples": 1,
+          "reasons": [
+            "insufficient_history"
+          ]
+        },
+        {
+          "provider": "p1",
+          "account": "a1",
+          "group": "gemini",
+          "window": "weekly",
+          "checkedAt": "2026-12-17T09:00:00Z",
+          "depletionAt": null,
+          "risk": null,
+          "samples": 1,
+          "reasons": [
+            "exhausted"
+          ]
+        }
+      ]
+    }
+  },
+  "get_usage_summary": {
+    "arguments": {
+      "environment": "local",
+      "driver": "antigravity",
+      "range": "24h"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "partial",
+        "reasons": [
+          "price_unknown"
+        ],
+        "nextCursor": null
+      },
+      "data": [
+        {
+          "driver": "antigravity",
+          "model": "gemini",
+          "start": "2026-12-17T08:00:00Z",
+          "end": "2026-12-17T09:00:00Z",
+          "uncachedInput": 130,
+          "cacheRead": 70,
+          "cacheWrite": 0,
+          "output": 40,
+          "estimatedUsd": null,
+          "pricing": "unknown"
+        }
+      ]
+    }
+  },
+  "get_agent_usage": {
+    "arguments": {
+      "environment": "local",
+      "run": "run1"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "unavailable",
+        "reasons": [
+          "no_attribution"
+        ],
+        "nextCursor": null
+      },
+      "data": []
+    }
+  },
+  "recommend_provider": {
+    "arguments": {
+      "environment": "local",
+      "role": "reviewer",
+      "complexity": "high",
+      "allowPaid": false,
+      "minRemainingPercent": 25
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": {
+        "verdict": "blocked",
+        "candidate": null,
+        "minimumRemainingPercent": 0,
+        "reasons": [
+          "exhausted"
+        ],
+        "policyVersion": "v1",
+        "validUntil": null
+      }
+    }
+  },
+  "check_delegation_budget": {
+    "arguments": {
+      "environment": "local",
+      "role": "reviewer",
+      "complexity": "high",
+      "allowPaid": false,
+      "minRemainingPercent": 25,
+      "provider": "p1",
+      "account": "a1",
+      "group": "gemini"
+    },
+    "structuredContent": {
+      "meta": {
+        "version": 1,
+        "environment": "local",
+        "epoch": "e1",
+        "sequence": 42,
+        "generatedAt": "2026-12-17T09:00:00Z",
+        "source": "online",
+        "coverage": "complete",
+        "reasons": [],
+        "nextCursor": null
+      },
+      "data": {
+        "verdict": "blocked",
+        "candidate": null,
+        "minimumRemainingPercent": 0,
+        "reasons": [
+          "exhausted"
+        ],
+        "policyVersion": "v1",
+        "validUntil": null
+      }
+    }
+  }
+}

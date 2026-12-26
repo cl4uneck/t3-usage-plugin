@@ -6,3 +6,10 @@ build/
 !artifacts/t3-usage-monitor-module.zip
 .DS_Store
 test-results/
+
+# Local Flow Solo artifacts (keep profiles and answers outside Git)
+.t3-orchestration/
+.flow-profile/
+*.flow-answers.json
+
+__pycache__/

@@ -33,8 +33,9 @@ new file mode 100644
 index 00000000..bc159677
 --- /dev/null
 +++ b/apps/web/src/components/usage-monitor/UsageMonitorMount.tsx
-@@ -0,0 +1,46 @@
-+import { type ComponentProps, useEffect, useState } from "react";
+@@ -0,0 +1,57 @@
++import { type ComponentProps, useEffect, useMemo, useState } from "react";
++import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 +import { useEnvironmentProviders } from "../../state/environments";
 +import { useUsage } from "../../state/usage";
 +import "./usage-monitor.css";
@@ -42,10 +43,19 @@ index 00000000..bc159677
 +
 +const builtForT3Version = import.meta.env.APP_VERSION ?? null;
 +type Props = Omit<ComponentProps<typeof UsageMonitorOverlay>,
-+  "providersByEnvironment" | "useUsageView" | "builtForT3Version" | "runningT3Version">;
++  "providersByEnvironment" | "useUsageView" | "onRefreshUsage" | "builtForT3Version" | "runningT3Version">;
 +
 +export function UsageMonitorMount(props: Props) {
 +  const providersByEnvironment = useEnvironmentProviders();
++  const selected = useMemo(() => new Set<EnvironmentId>(
++    props.environmentId ? [props.environmentId as EnvironmentId] : [],
++  ), [props.environmentId]);
++  const usageInput = useMemo(() => {
++    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
++    const day = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
++    return { sinceDay: day, untilDay: day, timeZone, resolution: "day" as const };
++  }, []);
++  const usage = useUsage(usageInput, selected);
 +  const [runningT3Version, setVersion] = useState<string | null>(null);
 +
 +  useEffect(() => {
@@ -75,6 +85,7 @@ index 00000000..bc159677
 +      {...props}
 +      providersByEnvironment={providersByEnvironment}
 +      useUsageView={useUsage}
++      onRefreshUsage={props.environmentId ? usage.refresh : undefined}
 +      builtForT3Version={builtForT3Version}
 +      runningT3Version={runningT3Version}
 +    />
@@ -85,15 +96,17 @@ new file mode 100644
 index 00000000..f2ffa67f
 --- /dev/null
 +++ b/apps/web/src/components/usage-monitor/usage-monitor.d.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,26 @@
 +declare module "*/usage-monitor.mjs" {
 +  export interface UsageMonitorOverlayProps {
 +    environmentId: string | null;
 +    providerInstanceId?: string | null;
++    activeAccountId?: string | null;
 +    model?: string | null;
 +    embedded?: boolean;
 +    poppedOut?: boolean;
 +    childrenCount?: number | null;
++    runEvents?: unknown[];
 +    contextWindow?: {
 +      usedTokens?: number | null;
 +      maxTokens?: number | null;
@@ -101,6 +114,7 @@ index 00000000..f2ffa67f
 +    } | null;
 +    providersByEnvironment?: ReturnType<typeof import("../../state/environments").useEnvironmentProviders>;
 +    useUsageView?: typeof import("../../state/usage").useUsage;
++    onRefreshUsage?: () => Promise<void>;
 +    builtForT3Version?: string | null;
 +    runningT3Version?: string | null;
 +    currentVersion?: string;

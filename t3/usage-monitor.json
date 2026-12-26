@@ -4,19 +4,41 @@
   "title": "T3 Usage Monitor",
   "tagline": "See token usage, provider limits and context space while you chat.",
   "description": "A compact usage panel for T3 Code. Check remaining provider quotas, review recent usage and see how many agents are working without leaving your conversation.",
-  "author": { "name": "T3 Usage Monitor", "handle": "cl4uneck" },
+  "author": {
+    "name": "T3 Usage Monitor",
+    "handle": "cl4uneck"
+  },
   "repo": "https://github.com/cl4uneck/t3-usage-plugin",
-  "t3Versions": ["0.1.18"],
-  "tags": ["usage", "tokens", "quotas", "agents"],
+  "t3Versions": [
+    "0.1.18"
+  ],
+  "tags": [
+    "usage",
+    "tokens",
+    "quotas",
+    "agents"
+  ],
   "screenshots": [
-    { "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/compact.png", "alt": "Compact usage panel" },
-    { "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/quotas.png", "alt": "Provider quotas and reset times" },
-    { "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/history.png", "alt": "Usage history" },
-    { "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/agents.png", "alt": "Agent activity" }
+    {
+      "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/compact.png",
+      "alt": "Compact usage panel"
+    },
+    {
+      "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/quotas.png",
+      "alt": "Provider quotas and reset times"
+    },
+    {
+      "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/history.png",
+      "alt": "Usage history"
+    },
+    {
+      "src": "https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/docs/screenshots/agents.png",
+      "alt": "Agent activity"
+    }
   ],
   "install": {
     "type": "github-release",
-    "url": "https://github.com/cl4uneck/t3-usage-plugin/releases/download/v0.3.0/t3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip"
+    "url": "https://github.com/cl4uneck/t3-usage-plugin/releases/download/v0.9.0/t3-usage-monitor-frontend-v0.9.0-t3-0.1.18.zip"
   },
   "updatedAt": "2026-12-26"
 }

@@ -1,60 +1,153 @@
-import React from 'react'
-import {driverName,tokens,totals,canonicalDriver} from './model.js'
-import {tr} from './i18n.js'
-import {compact as ruCompact,palette} from './format.js'
+import React,{useRef,useState} from 'react'
+import {driverName} from './model.js'
+import {createHistoryStore,mergeHistoryBuckets,queryHistory,exportHistoryJson,exportHistoryCsv,restoreHistoryJson} from './historyStore.js'
+import {compact as ruCompact,palette,pct} from './format.js'
+import {Filter} from './Filter.jsx'
+import {label} from './Overview.jsx'
 
-function Chart({items,range,lang,local,compact,formatCost}) {
-  const series=new Map()
-  for(const b of items) {
-    const key=b.hourStart||b.day
-    const entry=series.get(key)||[]
-    entry.push(b)
-    series.set(key,entry)
-  }
-  const entries=[...series].sort(([a],[b])=>a.localeCompare(b)).map(([k,buckets])=>[k,totals(buckets)])
-  const peak=Math.max(...entries.map(([,v])=>v.tokens),1)
-  const label=k=>range==='24h'?new Date(k).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'}):k.slice(5).split('-').reverse().join('.')
-  const labels=entries.map(([k],i)=>({k,i})).filter(({i})=>range==='24h' ? [0,Math.floor((entries.length-1)/2),entries.length-1].includes(i) : i===entries.length-1 || (i%Math.ceil(entries.length/5)===0&&i<entries.length-entries.length/9))
+const ranges={day:'rangeDay',week:'rangeWeek',month:'rangeMonth','24h':'h24','7d':'d7','30d':'d30','90d':'d90'}
+export const rangeLabel=(lang,range)=>label(lang,ranges[range],range[0].toUpperCase()+range.slice(1))
+
+export function downloadText(content,filename,type='application/json') {
+  const link=document.createElement('a')
+  const url=URL.createObjectURL(new Blob([content],{type}))
+  link.href=url
+  link.download=filename
+  try { link.click() } finally { setTimeout(()=>URL.revokeObjectURL(url),1000) }
+}
+
+// The legacy view receives a preselected range, including fixed-time demo snapshots.
+export function historyView(history,historyStore,{range='day',now,driver='all',hiddenDrivers=[],groupBy='model'}={}) {
+  const raw=Array.isArray(history?.summary?.buckets)?history.summary.buckets:[]
+  const stored=Array.isArray(historyStore?.entries)
+  const latest=raw.reduce((max,b)=>Math.max(max,Date.parse(b?.hourStart??b?.day)||0),0)
+  const at=now??(!stored&&latest&&['24h','7d','30d','90d'].includes(range)?latest:Date.now())
+  const base=stored?historyStore:createHistoryStore({environmentId:raw[0]?.environmentId})
+  const store=base.entries.length||!raw.length?base:mergeHistoryBuckets(base,raw,{observedAt:at})
+  const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone
+  const result=queryHistory(store,{range,driver,hiddenDrivers,groupBy,now:at,timeZone})
+  const allHidden=!result.series.length&&hiddenDrivers.length>0&&
+    queryHistory(store,{range,driver,now:at,timeZone}).series.length>0
+  return {...result,allHidden,store}
+}
+
+export const cost=sum=>sum.priced?(sum.partialPrice?'~$':'$')+sum.totalCostUsd.toFixed(2):'—'
+const exact=(sum,lang)=>sum.tokens.toLocaleString(lang)+' '+label(lang,'tokens','tokens')+
+  (sum.priced?' · '+label(lang,'reportedCost','Reported cost')+' $'+sum.reportedCostUsd+
+    ' · '+label(lang,'estimatedCost','Estimated cost')+' $'+sum.estimatedCostUsd:'')+
+  (sum.unpriced?' · '+label(lang,'unpriced','Some records are not priced'):'')
+
+export function CostSummary({sum,lang}) {
+  return <>
+    {sum.priced&&<p title={exact(sum,lang)}>
+      {label(lang,'reportedCost','Reported cost')} ${sum.reportedCostUsd.toFixed(2)} · {label(lang,'estimatedCost','Estimated cost')} ${sum.estimatedCostUsd.toFixed(2)}
+    </p>}
+    {sum.unpriced&&<p className="tm-missing-week">{label(lang,'unpriced','Some records are not priced')}</p>}
+    <p>{label(lang,'reasoningInOutput','Reasoning tokens are included in output.')}</p>
+  </>
+}
+
+function Chart({series,range,lang,compact,local}) {
+  const peak=series.reduce((max,v)=>Math.max(max,v.tokens),1)
+  const hourly=range==='24h'
+  const tick=k=>hourly?new Date(k).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'}):k.slice(5).split('-').reverse().join('.')
+  const last=series.length-1
+  const visible=i=>hourly?[0,Math.floor(last/2),last].includes(i):i===last||(i%Math.ceil(series.length/5)===0&&i<last-series.length/9)
   return <div className="tm-chart">
-    <div><strong>{local('Динамика расхода','Usage over time','用量趋势')}</strong><span>{local('токены','tokens','令牌')} · {range==='24h'?local('по часам','hourly','每小时'):local('по дням','daily','每天')}</span></div>
+    <div><strong>{local('Динамика расхода','Usage over time','用量趋势')}</strong><span>{local('токены','tokens','令牌')} · {hourly?local('по часам','hourly','每小时'):local('по дням','daily','每天')}</span></div>
     <div className="tm-chart-plot">
       <div className="tm-yaxis"><span>{compact(peak)}</span><span>{compact(peak/2)}</span><span>0</span></div>
-      <div className="tm-bars">{entries.map(([k,v])=><div key={k} title={k+' · '+v.tokens.toLocaleString(lang)+' '+local('токенов','tokens','令牌')+(v.priced?' · '+formatCost(v.cost,v.priced,v.unpriced):'')} style={{height:Math.max(.5,100*v.tokens/peak)+'%'}}/>)}</div>
-      <div className="tm-xaxis">{entries.map(([k],i)=><span key={k}>{labels.some(item=>item.i===i)&&<small>{label(k)}</small>}</span>)}</div>
+      <div className="tm-bars">{series.map(v=><div key={v.key} title={v.key+' · '+exact(v,lang)} style={{height:Math.max(.5,100*v.tokens/peak)+'%'}}/>)}</div>
+      <div className="tm-xaxis">{series.map(({key},i)=><span key={key}>{visible(i)&&<small>{tick(key)}</small>}</span>)}</div>
     </div>
   </div>
 }
 
-export function History({history,driver,range,lang='en',hiddenDrivers=[]}) {
-  const t=tr(lang)
+function Backup({store,lang,onExportJson,onRestoreJson,onExportCsv,restoreStatus}) {
+  const input=useRef(null)
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState('')
+  const failed=label(lang,'restoreFailed','Restore failed. History is unchanged.')
+  const restored=label(lang,'restored','History restored.')
+  const status=typeof restoreStatus==='string'?restoreStatus:restoreStatus?.ok===false?failed:restoreStatus?.ok?restored:''
+  async function restore(event) {
+    const file=event.target.files?.[0]
+    event.target.value=''
+    if(!file||busy)return
+    setBusy(true)
+    setMessage('')
+    try {
+      const raw=await file.text()
+      const validated=restoreHistoryJson(store,raw)
+      if(!validated.ok) {setMessage(failed);return}
+      const result=await onRestoreJson(raw)
+      if(result===false||result?.ok===false)setMessage(failed)
+      else if(result===true||result?.ok)setMessage(restored)
+    } catch {setMessage(failed)}
+    finally {setBusy(false)}
+  }
+  function save(csv) {
+    const content=csv?exportHistoryCsv(store):exportHistoryJson(store)
+    const handler=csv?onExportCsv:onExportJson
+    if(handler)handler(content)
+    else downloadText(content,csv?'usage-history.csv':'usage-history.json',csv?'text/csv;charset=utf-8':'application/json')
+  }
+  return <>
+    <div className="tm-backup-actions">
+      <button type="button" onClick={()=>save(false)}>{label(lang,'backupJson','JSON Backup')}</button>
+      <button type="button" disabled={busy||!onRestoreJson} onClick={()=>input.current?.click()}>{label(lang,'restoreJson','JSON Restore')}</button>
+      <input type="file" hidden ref={input} accept=".json,application/json" onChange={restore}/>
+      <button type="button" onClick={()=>save(true)}>{label(lang,'exportCsv','CSV Export')}</button>
+    </div>
+    {(message||status)&&<p role="status">{message||status}</p>}
+  </>
+}
+
+export function History({history,driver='all',range='day',lang='en',hiddenDrivers=[],onRangeChange,historyStore,
+  onExportJson,onRestoreJson,onExportCsv,restoreStatus,now}) {
+  const [groupBy,setGroupBy]=useState('model')
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const compact=lang==='ru'?ruCompact:new Intl.NumberFormat(lang,{notation:'compact'}).format
-  const formatCost=(cost,priced,unpriced,empty=local('Неполная','Partial','不完整'))=>priced?(unpriced?'~$':'$')+cost.toFixed(2):empty
-  const raw=Array.isArray(history?.summary?.buckets)?history.summary.buckets:[]
-  const hidden=new Set(hiddenDrivers.map(canonicalDriver))
-  const selected=raw.filter(b=>driver==='all'||canonicalDriver(b.provider)===canonicalDriver(driver))
-  const list=selected.filter(b=>!hidden.has(canonicalDriver(b.provider)))
-  if(history?.status==='unavailable') return <p>{local('API истории расхода T3 недоступен.','T3 usage history API is unavailable.','T3 用量历史 API 不可用。')}</p>
-  if(selected.length&&!list.length) return <p>{local('Провайдеры с историей скрыты в настройках.','All providers with usage history are hidden in Settings.','有使用记录的提供商均已在设置中隐藏。')}</p>
-  if(!list.length) return <p>{{error:local('Не удалось прочитать историю T3.','Could not read T3 history.','无法读取 T3 历史记录。'),loading:local('Загружаем историю…','Loading history…','正在加载…')}[history?.status]||local('Нет истории за этот период. Проверь Usage access в T3.','No history for this period. Check Usage access in T3.','此期间没有记录。请检查 T3 用量访问权限。')}</p>
-  const sum=totals(list)
-  const models=new Map()
-  for(const b of list) {
-    const k=b.provider+' / '+b.model
-    const prev=models.get(k)||{n:0,cost:0,priced:false,unpriced:false}
-    const total=totals([b])
-    models.set(k,{model:b.model||local('\u0411\u0435\u0437 \u043c\u043e\u0434\u0435\u043b\u0438','Unknown model','\u672a\u77e5\u6a21\u578b'),provider:b.provider,n:prev.n+total.tokens,cost:prev.cost+total.cost,priced:prev.priced||total.priced,unpriced:prev.unpriced||total.unpriced})
-  }
-  const sorted=[...models.values()].sort((a,b)=>b.n-a.n)
+  const {store,totals:sum,groups,coverage,series,allHidden}=historyView(history,historyStore,{range,now,driver,hiddenDrivers,groupBy})
+  const options=['model','provider','project','thread','account'].map(k=>[k,label(lang,k,k[0].toUpperCase()+k.slice(1))])
+  const empty=allHidden?local('Провайдеры с историей скрыты в настройках.','All providers with usage history are hidden in Settings.','有使用记录的提供商均已在设置中隐藏。')
+    :({unavailable:local('API истории расхода T3 недоступен.','T3 usage history API is unavailable.','T3 用量历史 API 不可用。'),
+      error:local('Не удалось прочитать историю T3.','Could not read T3 history.','无法读取 T3 历史记录。'),
+      loading:local('Загружаем историю…','Loading history…','正在加载…')}[history?.status]||
+      local('Нет истории за этот период. Проверь Usage access в T3.','No history for this period. Check Usage access in T3.','此期间没有记录。请检查 T3 用量访问权限。'))
   return <>
-    <div className="tm-metrics" aria-label={t.tabs.usage}>{[[local('Всего токенов','Total tokens','令牌总数'),compact(sum.tokens)],[local('Кеш','Cache','缓存'),compact(sum.cache)],[local('Оценка API','API estimate','API 估算'),formatCost(sum.cost,sum.priced,sum.unpriced)]].map(([k,v],i)=><div key={k} title={i===2&&sum.unpriced&&sum.cost>0?local('Не все записи оценены','Some records are not priced','部分记录未定价'):undefined}>{k}<strong>{v}</strong></div>)}</div>
-    <Chart items={list} range={range} lang={lang} local={local} compact={compact} formatCost={formatCost}/>
-    <div className="tm-report">
-      <div><strong>{local('По моделям','By model','按模型')}</strong><span>{local('Доля токенов','Token share','令牌占比')}</span></div>
-      {sorted.map(({model,provider,n,cost,priced,unpriced},i)=><div className="tm-model" key={provider+'/'+model}>
-        <span style={{background:palette[i%palette.length]}}/><strong>{model}</strong><small>{driverName(provider)}</small>
-        <em>{compact(n)} · {formatCost(cost,priced,unpriced,'—')}</em><span>{Math.round(100*n/(sum.tokens||1))}%</span></div>)}
+    <div className="tm-tools">
+      <Filter label={label(lang,'groupBy','Group by')} value={groupBy} onChange={setGroupBy} options={options}/>
+      {onRangeChange&&<div className="tm-segment" style={{flexWrap:'wrap'}}>{Object.keys(ranges).map(v=>
+        <button type="button" key={v} aria-pressed={range===v} onClick={()=>onRangeChange(v)}>{rangeLabel(lang,v)}</button>)}</div>}
     </div>
-    <p>{local('Все аккаунты выбранного провайдера · вход без кеша','All accounts for this provider · uncached input','该提供商的所有账户 · 未缓存输入')} {compact(sum.input)} · {local('выход','output','输出')} {compact(sum.output)}. {local('Оценка по ценам API.','Based on API prices.','按 API 价格估算。')}</p>
+    {!series.length?<p>{empty}</p>:<>
+      <div className="tm-metrics" aria-label={label(lang,'tabHistory','History')}>
+        <div title={sum.tokens.toLocaleString(lang)}>{label(lang,'totalTokens','Total tokens')}<strong>{compact(sum.tokens)}</strong></div>
+        <div title={sum.cache.toLocaleString(lang)}>{local('Кеш','Cache','缓存')}<strong>{compact(sum.cache)}</strong></div>
+        <div title={exact(sum,lang)}>{label(lang,'cost','Cost')}<strong>{cost(sum)}</strong></div>
+      </div>
+      <Chart series={series} range={range} lang={lang} local={local} compact={compact}/>
+      <div className="tm-report">
+        <div><strong>{options.find(([v])=>v===groupBy)[1]}</strong><span>{local('Доля токенов','Token share','令牌占比')}</span></div>
+        {['account','thread','project'].includes(groupBy)&&<p title={coverage.unattributedTokens.toLocaleString(lang)}>
+          {label(lang,'unprovenShare','Unproven share')} · {sum.tokens?pct(100*coverage.unattributedTokens/sum.tokens):'—'} · {compact(coverage.unattributedTokens)}
+        </p>}
+        {groups.map((v,i)=>{
+          const name=v.key==='unattributed'?label(lang,'unattributed','Unattributed'):groupBy==='provider'?driverName(v.key):v.key
+          return <div className="tm-model" key={v.key} title={name+' · '+exact(v,lang)}>
+            <span style={{background:palette[i%palette.length]}}/><strong>{name}</strong><small/>
+            <em>{compact(v.tokens)} · {cost(v)}</em><span>{Math.round(100*v.tokens/(sum.tokens||1))}%</span>
+          </div>
+        })}
+      </div>
+      <div>
+        <p title={sum.input.toLocaleString(lang)+' / '+sum.output.toLocaleString(lang)}>
+          {label(lang,'uncachedInput','Uncached input')} {compact(sum.input)} · {local('выход','output','输出')} {compact(sum.output)}
+        </p>
+        <CostSummary sum={sum} lang={lang}/>
+      </div>
+    </>}
+    <Backup {...{store,lang,onExportJson,onRestoreJson,onExportCsv,restoreStatus}}/>
   </>
 }

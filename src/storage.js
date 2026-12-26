@@ -3,7 +3,37 @@ import React,{useCallback} from 'react'
 const prefix='t3-usage-monitor:'
 const cache=new Map()
 const listeners=new Map()
+const healthListeners=new Set()
+const healthy=Object.freeze({corruptedKeys:Object.freeze([]),writeErrors:0,lastError:null})
+let health=healthy
 let listening=false
+
+function updateHealth(next) {
+  health=Object.freeze(next)
+  // A corrupt value can be discovered while React reads a snapshot.
+  if(healthListeners.size) queueMicrotask(()=>{ for(const fn of healthListeners) fn() })
+}
+
+function writeFailed(error) {
+  updateHealth({...health,writeErrors:health.writeErrors+1,lastError:error?.name||'Error'})
+}
+
+export function getStorageHealth() {
+  return health
+}
+
+export function clearStorageHealth() {
+  updateHealth(healthy)
+}
+
+function subscribeHealth(fn) {
+  healthListeners.add(fn)
+  return ()=>healthListeners.delete(fn)
+}
+
+export function useStorageHealth() {
+  return React.useSyncExternalStore(subscribeHealth,getStorageHealth,getStorageHealth)
+}
 
 export function hasStorage() {
   try { return !!window.localStorage } catch { return false }
@@ -37,7 +67,12 @@ export function getStored(key,fallback,refresh=false) {
     try {
       const raw=window.localStorage.getItem(prefix+key)
       if(!entry||(!entry.memoryOnly&&entry.raw!==raw)) {
-        entry={raw,value:raw===null?undefined:JSON.parse(raw)}
+        try { entry={raw,value:raw===null?undefined:JSON.parse(raw)} }
+        catch {
+          entry={raw:null}
+          if(!health.corruptedKeys.includes(key))
+            updateHealth({...health,corruptedKeys:Object.freeze([...health.corruptedKeys,key])})
+        }
       }
     } catch { /* Keep the last usable snapshot when storage is inaccessible. */ }
     entry??={raw:null}
@@ -53,9 +88,47 @@ export function setStored(key,value) {
   if(raw===undefined||cache.get(key)?.raw===raw) return
   const entry={raw,value}
   try { window.localStorage.setItem(prefix+key,raw) }
-  catch { entry.memoryOnly=true }
+  catch(error) {
+    entry.memoryOnly=true
+    writeFailed(error)
+  }
   cache.set(key,entry)
   notify(key)
+}
+
+export function revertStoredCache(key,value) {
+  const raw=JSON.stringify(value)
+  if(raw===undefined) {
+    cache.delete(key)
+    notify(key)
+    return
+  }
+  cache.set(key,{raw,value})
+  notify(key)
+}
+
+export function removeStored(key) {
+  try { window.localStorage.removeItem(prefix+key) }
+  catch(error) {
+    writeFailed(error)
+    return false
+  }
+  cache.delete(key)
+  notify(key)
+  return true
+}
+
+export function listStoredKeys(keyPrefix='') {
+  const keys=new Set()
+  try {
+    const storage=window.localStorage
+    for(let i=0;i<storage.length;i++) {
+      const key=storage.key(i)
+      if(key?.startsWith(prefix+keyPrefix)) keys.add(key.slice(prefix.length))
+    }
+  } catch { /* Inaccessible storage still has an in-memory view. */ }
+  for(const [key,entry] of cache) if(entry.raw!==null&&key.startsWith(keyPrefix)) keys.add(key)
+  return [...keys]
 }
 
 export function subscribeStored(key,fn) {

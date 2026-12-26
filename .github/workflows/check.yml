@@ -33,6 +33,7 @@ jobs:
       - name: Check installers
         run: |
           node --check install.mjs
+          for f in core/*.js daemon/*.js scripts/register-mcp.mjs; do node --check "$f"; done
           bash -n install.sh
           pwsh -NoProfile -Command '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors); if ($errors) { $errors; exit 1 }'
       - run: python3 scripts/package.py

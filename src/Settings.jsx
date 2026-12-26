@@ -2,6 +2,8 @@ import React,{useState,useEffect} from 'react'
 import {Move,RotateCcw} from 'lucide-react'
 import {driverName,canonicalDriver} from './model.js'
 import {tr} from './i18n.js'
+import {normalizeColorThresholds} from './model.js'
+import {normalizeLayout,applyPreset,resetLayout,moveWidget,resizeWidget,toggleWidget} from './grid.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 
 import {UPDATE_COMMANDS,RELEASES_PAGE_URL} from './host'
@@ -53,8 +55,11 @@ export function Visibility({drivers,prefs,setPrefs,lang}) {
   </div>
 }
 
-export function Settings({drivers,prefs,setPrefs,lang,currentVersion,updates,builtForT3Version,onDrag,dragBtnRef}) {
+export function Settings({drivers,prefs,setPrefs,lang,currentVersion,updates,builtForT3Version,onDrag,dragBtnRef,layout,onLayoutChange,storageHealth,onClearStorageHealth}) {
   const t=tr(lang)
+  const [warningDismissed,setWarningDismissed]=useState(false)
+  const thresholds=normalizeColorThresholds(prefs.colorThresholds)
+  const items=Array.isArray(layout)?normalizeLayout(layout):[]
   return <div className="tm-settings">
     <UpdateSettings {...{t,updates,currentVersion,builtForT3Version}}/>
     <div>
@@ -85,5 +90,38 @@ export function Settings({drivers,prefs,setPrefs,lang,currentVersion,updates,bui
       </select>
     </label>
     <label>{t.checkUpdates}<input type="checkbox" checked={prefs.checkUpdates} onChange={e=>setPrefs({checkUpdates:e.target.checked})}/></label>
+    <section className="tm-settings-section">
+      <strong>{t.colorThresholds}</strong>
+      <small>{t.colorThresholdsNote}</small>
+      <label>{t.warnThreshold}<input type="number" min={2} max={95} value={thresholds.warn}
+        onChange={e=>{const value=Number(e.target.value); if(Number.isInteger(value)&&value>thresholds.danger&&value<=95) setPrefs({colorThresholds:{...thresholds,warn:value}})}}/></label>
+      <label>{t.dangerThreshold}<input type="number" min={1} max={thresholds.warn-1} value={thresholds.danger}
+        onChange={e=>{const value=Number(e.target.value); if(Number.isInteger(value)&&value>=1&&value<thresholds.warn) setPrefs({colorThresholds:{...thresholds,danger:value}})}}/></label>
+    </section>
+    <label>{t.historyRetention}
+      <select value={prefs.historyRetention??'90d'} onChange={e=>setPrefs({historyRetention:e.target.value})}>
+        {['7d','30d','90d','180d','365d'].map(value=><option key={value} value={value}>{value}</option>)}
+      </select>
+    </label>
+    {Array.isArray(layout)&&typeof onLayoutChange==='function'&&<section className="tm-settings-section">
+      <label>{t.gridPreset}<select value={prefs.gridPreset??'default'} onChange={e=>{setPrefs({gridPreset:e.target.value});onLayoutChange(applyPreset(e.target.value))}}>
+        {['default','compact','all-accounts','spending'].map((value,i)=><option key={value} value={value}>{[t.presetDefault,t.presetCompact,t.presetAllAccounts,t.presetSpending][i]}</option>)}
+      </select></label>
+      <div className="tm-layout-list">{items.map((item,index)=><div className="tm-layout-item" key={item.id}>
+        <span>{item.id}</span>
+        <button aria-label={`${t.moveUp}: ${item.id}`} disabled={index===0} onClick={()=>onLayoutChange(moveWidget(items,item.id,-1))}>{"\u2191"}</button>
+        <button aria-label={`${t.moveDown}: ${item.id}`} disabled={index===items.length-1} onClick={()=>onLayoutChange(moveWidget(items,item.id,1))}>{"\u2193"}</button>
+        <button aria-label={`${t.changeSize}: ${item.id}`} onClick={()=>onLayoutChange(resizeWidget(items,item.id))}>{item.size.toUpperCase()}</button>
+        <button aria-label={`${item.visible?t.hide:t.show}: ${item.id}`} aria-pressed={item.visible} onClick={()=>onLayoutChange(toggleWidget(items,item.id))}>{item.visible?t.hide:t.show}</button>
+      </div>)}</div>
+      <button onClick={()=>{setPrefs({gridPreset:'default'});onLayoutChange(resetLayout())}}>{t.resetLayout}</button>
+    </section>}
+    <section className="tm-settings-section">
+      <label>{t.enablePopout}<input type="checkbox" checked={prefs.popoutEnabled===true} onChange={e=>setPrefs({popoutEnabled:e.target.checked})}/></label>
+      <small>{t.popoutCapability}</small>
+    </section>
+    {!warningDismissed&&(storageHealth?.corruptedKeys?.length>0||storageHealth?.writeErrors>0)&&<div className="tm-storage-warning" role="alert">
+      <span>{t.storageWarning}</span><button onClick={()=>{onClearStorageHealth?.();setWarningDismissed(true)}}>{onClearStorageHealth?t.clear:t.dismiss}</button>
+    </div>}
   </div>
 }

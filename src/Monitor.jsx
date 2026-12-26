@@ -1,20 +1,30 @@
-import React,{useState,useEffect,useLayoutEffect,useRef} from 'react'
-import {Activity,ChartNoAxesColumn,ChevronDown,GripHorizontal,Layers,Minus,Orbit,Settings as Gear,Users,X} from 'lucide-react'
+import React,{useState,useEffect,useLayoutEffect,useRef,useMemo} from 'react'
+import {createPortal} from 'react-dom'
+import {Activity,ChartNoAxesColumn,ChevronDown,FileText,GripHorizontal,Layers,Minus,Orbit,RefreshCw,Settings as Gear,Users,X} from 'lucide-react'
 import {pct} from './format.js'
-import {driverName,tone,clamp,formatResetTime,providerBarItems,canonicalDriver} from './model.js'
+import {driverName,tone,clamp,formatAge,formatResetTime,providerBarItems,canonicalDriver,windowLabel} from './model.js'
 import {tr} from './i18n.js'
 import {useQuotas} from './useQuotas.js'
-import {Filter} from './Filter.jsx'
-import {Overview,countdown} from './Overview.jsx'
+import {Filter,filterRows} from './Filter.jsx'
+import {Overview,countdown,reliableEta} from './Overview.jsx'
 import {Providers} from './Providers.jsx'
-import {History} from './History.jsx'
+import {History,historyView,cost,rangeLabel} from './History.jsx'
 import {Agents} from './Agents.jsx'
+import {Report} from './Report.jsx'
+import {SecondaryWindow} from './popout.jsx'
+import {TABS,normalizeLayout,applyPreset,orderDepletionFirst,activeSubscriptions} from './grid.js'
+import {createDiagnostics,recordDiagnostic,clearDiagnostics} from './diagnostics.js'
+import {buildRunTree} from './runs.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 import {Settings,Visibility} from './Settings.jsx'
 import {DEFAULT_PREFS} from './host'
 import {TabBoundary} from './TabBoundary.jsx'
 
-const tabs=[['quotas',Layers],['usage',ChartNoAxesColumn],['agents',Users],['providers',Orbit]]
+const tabs={
+  overview:[Layers,'tabOverview','quotas'],accounts:[Orbit,'tabAccounts','providers'],
+  history:[ChartNoAxesColumn,'tabHistory','usage'],agents:[Users,'tabAgents','agents'],report:[FileText,'tabReport']
+}
+const toggle=(values,key)=>values.includes(key)?values.filter(value=>value!==key):[...values,key]
 const noop=()=>{}
 const viewport=()=>({width:window.innerWidth,height:window.innerHeight})
 
@@ -93,7 +103,7 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
   return {handlers,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
 }
 
-function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}) {
+function Bar({rows,items,maxVisible,now,lang,colorThresholds,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}) {
   const t=tr(lang)
   const overflow=items.length-maxVisible
   function tooltip(item) {
@@ -101,13 +111,15 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,d
     return [item.name+' · '+names.join(', '),...item.windows.map(w=>
       w.accountName+' · '+w.group+' · '+w.shortLabel+' · '+t.remaining+' '+pct(w.remaining)+' · '+t.used+' '+pct(w.used)+
       '\n'+t.resetAt+': '+(Number.isFinite(w.reset)?formatResetTime(w.reset,lang,now)+' ('+countdown(w.reset-now,lang)+')':lang==='ru'?'Неизвестно':lang==='zh'?'未知':'Unknown')
-    ),item.stale?t.noData:''].join('\n').trim()
+    ),item.stale?t.statusStale+' · '+formatAge(Number.isFinite(item.checked)?now-item.checked:null,lang):'',item.incompleteWeekly?t.missingWeekly:''].filter(Boolean).join('\n')
   }
   return <div hidden={!compact} className={compact?'tm-pill tm-bar':undefined} onClick={compact&&!dragMode?show:undefined}>
     {items.slice(0,maxVisible).map(item=><button className="tm-chip" key={item.driver} title={tooltip(item)}
-      aria-label={item.name+' · '+(isUsed?t.used:t.remaining)+' '+(item.windows.map(w=>w.shortLabel+' '+pct(w.value)).join(', ')||t.noData)} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>
+      aria-label={tooltip(item)} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>
       <ProviderIcon driver={item.driver} size={14}/>
-      {item.stale||!item.windows.length?'—':item.windows.map(w=><strong key={w.key} className={tone(w.remaining)}>{w.shortLabel} {pct(w.value)}</strong>)}
+      {item.stale?<span className="tm-stale-badge">{t.statusStale} {Number.isFinite(item.checked)&&formatAge(now-item.checked,lang)}</span>
+        :item.windows.map(w=><strong key={w.key} className={tone(w.remaining,colorThresholds)}>{w.shortLabel} {pct(w.value)}</strong>)}
+      {item.incompleteWeekly&&<span className="tm-missing-week" title={t.missingWeekly}>7d ?</span>}
     </button>)}
     {!items.length&&<button className="tm-chip" onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><Activity size={14}/>{t.tabs.quotas}</button>}
     {overflow>0&&<button className="tm-more" aria-label={t.tabs.providers+' +'+overflow} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>+{overflow}</button>}
@@ -122,35 +134,119 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,d
   </div>
 }
 
-export function Monitor({data,now,HistoryView=History,example=false,initialOpen=false,range,setRange,used,setUsed,
+function Depletion({rows,now,lang}) {
+  const t=tr(lang)
+  const candidates=rows.flatMap(row=>row.groups.flatMap(group=>group.windows.map(win=>{
+    const eta=group.incompleteWeekly?null:reliableEta(win)
+    const reset=!win.stale&&Number.isFinite(win.reset)&&win.reset>now?win.reset-now:Infinity
+    return {row,win,eta,reset}
+  })))
+  const next=candidates.filter(w=>w.eta!==null&&w.eta<w.reset).sort((a,b)=>a.eta-b.eta)[0]
+  const first=next??candidates.filter(w=>Number.isFinite(w.reset)).sort((a,b)=>a.reset-b.reset)[0]
+  if(!first)return <><strong>{t.tabOverview}</strong><p>{t.unreliableEta}</p></>
+  const {row,win}=first
+  const label=lang==='ru'?'До исчерпания':lang==='zh'?'预计耗尽':'Time to depletion'
+  return <>
+    <strong>{next?label:t.resetAt} · {next?.eta===0?'0 min':countdown(next?.eta??first.reset,lang)}</strong>
+    <p>{row.name} · {windowLabel(win,lang)}{row.partialCoverage&&' · '+t.partialCoverage}</p>
+  </>
+}
+
+function Dashboard({layout,rows,now,lang,overview,context,tokenSummary,runEvents,childrenCount,historyProps,setTab}) {
+  const t=tr(lang)
+  const ordered=useMemo(()=>orderDepletionFirst(rows),[rows])
+  const widgets=layout.filter(item=>item.visible)
+  function render(id) {
+    switch(id) {
+      case 'depletion':return <Depletion rows={ordered} {...{now,lang}}/>
+      case 'quotas':return <Overview rows={ordered} {...{now,lang,...overview}}/>
+      case 'context':return <><strong>{t.context} · {context===null?'—':pct(context)}</strong><p>{tokenSummary}</p></>
+      case 'accounts':return <>
+        <button onClick={()=>setTab('accounts')}><strong>{t.tabAccounts} · {ordered.length}</strong></button>
+        <p>{ordered.map(row=>row.name).join(' · ')||t.noData}</p>
+      </>
+      case 'history-summary':{
+        const {history,historyStore,range}=historyProps
+        const {totals,series}=historyView(history,historyStore,historyProps)
+        return <><button onClick={()=>setTab('history')}><strong>{t.tabHistory} · {rangeLabel(lang,range)}</strong></button>
+          <p>{series.length?totals.tokens.toLocaleString(lang)+' · '+cost(totals):t.noData}</p></>
+      }
+      case 'agents-summary':{
+        const tree=buildRunTree(runEvents??[])
+        return <><button onClick={()=>setTab('agents')}><strong>{t.tabAgents} · {childrenCount??tree.roots.length}</strong></button>
+          <p>{tree.roots.length||tree.orphans.length?t.totalTokens+' · '+tree.totalTokens.toLocaleString(lang):t.noData}</p></>
+      }
+    }
+  }
+  return <div className="tm-widget-grid">
+    {widgets.map(({id,size})=><div key={id} data-widget={id} className={'tm-widget-card '+size}
+      style={id==='quotas'?{display:'grid',gap:10,containerType:'inline-size',padding:0,border:0,background:'none'}:undefined}>
+      {render(id)}
+    </div>)}
+    {!widgets.length&&<p>{t.noData} · {t.settings} → {t.gridPreset}</p>}
+  </div>
+}
+
+// Settings uses duration labels and a checkbox. Keep the stored preference schema numeric and explicit.
+function PanelSettings({prefs,setPrefs,layout,...props}) {
+  const update=patch=>{
+    if('historyRetention' in patch)return setPrefs({historyRetentionDays:parseInt(patch.historyRetention,10)})
+    if('popoutEnabled' in patch)return setPrefs({enableSecondaryWindow:patch.popoutEnabled})
+    setPrefs(patch)
+  }
+  return <Settings {...props} prefs={{...prefs,historyRetention:prefs.historyRetentionDays+'d',popoutEnabled:prefs.enableSecondaryWindow}}
+    setPrefs={update} layout={layout} onLayoutChange={items=>setPrefs({widgetLayout:items.map((item,order)=>({...item,order}))})}/>
+}
+
+export function Monitor({data,now,HistoryView=History,HistorySource,example=false,initialOpen=false,range='24h',setRange,used,setUsed,
   prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,t3UpdateInfo=null,
+  onRefresh,refreshing=false,canRefresh=!!onRefresh,refreshError,onRemoveAccount,storageHealth,onClearStorageHealth,
+  activeAccountId=data.activeAccountId??data.providerInstanceId,runEvents=data.runEvents,historyStore,onRestoreJson,
   inHost=false,environmentId,useUsageView,currentVersion='0.3.0',capabilities=null}) {
   const [open,expand]=useState(initialOpen)
   const [settings,configure]=useState(false)
   const [dragMode,drag]=useState(false)
-  const [tab,setTab]=useState(0)
+  const [tab,setTab]=useState('overview')
+  const [selectedAccounts,setSelected]=useState([])
+  const [popped,pop]=useState(false)
+  const [target,setTarget]=useState(null)
+  const [blocked,setBlocked]=useState(false)
+  const [diagnostics,setDiagnostics]=useState(()=>createDiagnostics({appVersion:currentVersion,t3Version:capabilities?.runningT3Version}))
+  useEffect(()=>{
+    if(refreshError)setDiagnostics(log=>recordDiagnostic(log,{code:'REFRESH_FAILED',level:'warn'}))
+  },[refreshError])
+  useEffect(()=>{
+    if(storageHealth?.corruptedKeys.length||storageHealth?.writeErrors)
+      setDiagnostics(log=>recordDiagnostic(log,{code:'STORAGE_WARNING',level:'warn',
+        meta:{corrupted:storageHealth.corruptedKeys.length,writeErrors:storageHealth.writeErrors}}))
+  },[storageHealth])
   const [driver,choose]=useState('all')
   const [accountId,setAccount]=useState('all')
   const shell=useRef(null),lastTriggerRef=useRef(null),openBtnRef=useRef(null)
   const collapseButton=useRef(null),settingsBtnRef=useRef(null),dragBtnRef=useRef(null),doneBtnRef=useRef(null)
   const mergedPrefs={...DEFAULT_PREFS,...prefs}
+  const {hiddenAccounts,hiddenGroups,hiddenDrivers,favoriteAccounts,colorThresholds,widgetLayout,gridPreset,enableSecondaryWindow}=mergedPrefs
+  const layout=useMemo(()=>widgetLayout?normalizeLayout([...widgetLayout].sort((a,b)=>a.order-b.order),gridPreset):applyPreset(gridPreset),
+    [widgetLayout,gridPreset])
+  useEffect(()=>{if(!enableSecondaryWindow){pop(false);setBlocked(false)}},[enableSecondaryWindow])
   const isUsed=used??mergedPrefs.showUsed
   const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&inHost)
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const rows=useQuotas(data,now)
   const enabled=[...new Set(rows.map(r=>r.driver))]
-  const hiddenSet=new Set(mergedPrefs.hiddenDrivers.map(canonicalDriver))
-  const available=rows.filter(r=>!hiddenSet.has(canonicalDriver(r.driver)))
-  const drivers=enabled.filter(d=>!hiddenSet.has(canonicalDriver(d)))
+  const available=filterRows(rows,{hiddenDrivers,hiddenAccounts,hiddenGroups})
+  const drivers=[...new Set(available.map(r=>r.driver))]
   const tracked=data.tracked??[]
-  const visibleTracked=tracked.filter(r=>!hiddenSet.has(canonicalDriver(r.driver)))
-  const current=available.find(r=>r.id===data.providerInstanceId)
+  const visibleTracked=filterRows(tracked,{hiddenDrivers})
+  const current=available.find(r=>r.id===activeAccountId)
   const filter=drivers.includes(driver)||(driver==='current'&&current)?driver:'all'
   const active=filter==='current'?current.driver:filter
-  const visible=available.filter(r=>active==='all'||r.driver===active)
-  const account=visible.some(r=>r.id===accountId)?accountId:'all'
-  const selected=visible.filter(r=>filter==='current'?r===current:account==='all'||r.id===account)
+  const visible=filterRows(available,{driver:active})
+  const multi=visible.length>1
+  const account=visible.some(r=>r.id===accountId)||accountId==='favorites'||(accountId==='multiInstance'&&multi)?accountId:'all'
+  const scope=filter==='current'?'current':['favorites','multiInstance'].includes(account)?account:'all'
+  const selected=filterRows(visible,{scope,account:scope==='current'?current.id:scope==='all'?account:'all',favoriteAccounts,selectedAccounts})
   const ctx=data.context
   const usedTokens=ctx?.usedTokens??ctx?.tokensUsed, maxTokens=ctx?.maxTokens??ctx?.contextWindow??ctx?.totalTokens
   const validUsed=Number.isFinite(usedTokens)&&usedTokens>=0, validMax=Number.isFinite(maxTokens)&&maxTokens>0
@@ -173,9 +269,12 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   const show=(openSettings=false)=>{
     const focused=document.activeElement
     lastTriggerRef.current=focused?.closest('.tm-pill')&&shell.current.contains(focused)?focused:null
-    choose('all')
-    setAccount('all')
-    setTab(0)
+    if(!popped) {
+      choose('all')
+      setAccount('all')
+      setSelected([])
+      setTab('overview')
+    }
     configure(openSettings===true)
     drag(false)
     expand(true)
@@ -221,6 +320,60 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   },[open,settings,dragMode])
   const compact=!open||dragMode
   const GearIcon=settings?X:Gear
+  const detached=enableSecondaryWindow&&popped
+  const panelActive=!compact&&!settings
+  const subscriptions=activeSubscriptions(layout,panelActive||detached?tab:null)
+  const nav=<nav style={{flexWrap:'wrap'}}>{TABS.map(id=>{
+    const [Icon,label,alias]=tabs[id]
+    return <button key={id} data-tab={id} aria-label={t.tabs[alias]??t[label]} aria-pressed={tab===id}
+      onClick={()=>setTab(id)}><Icon size={15}/>{t[label]}</button>
+  })}</nav>
+  const headerActions=<>
+    {tab==='overview'&&onRefresh&&<button type="button" disabled={!canRefresh||refreshing} aria-busy={refreshing}
+      title={refreshing?t.refreshing:t.refresh} aria-label={refreshing?t.refreshing:t.refresh} onClick={onRefresh}><RefreshCw size={16}/></button>}
+  </>
+  const togglePref=key=>id=>setPrefs({[key]:toggle(mergedPrefs[key],id)})
+  function renderContent(snapshot={}) {
+    const historyProps={history:data.history,historyStore,onRestoreJson,...snapshot,driver:active,range,lang,hiddenDrivers,now}
+    const content=<main>
+      {(tab==='overview'||tab==='history')&&<div className="tm-tools">
+        <Filter label={t.provider} value={filter} options={[
+          ['all',local('Все провайдеры','All providers','所有提供商')],
+          ...(current?[['current',tab==='history'?local('Провайдер текущего чата','Chat provider','当前提供商'):local('Аккаунт текущего чата','Chat account','当前账户')]]:[]),
+          ...drivers.map(d=>[d,driverName(d)])]} onChange={v=>{choose(v);setAccount('all');setSelected([])}}/>
+        {tab==='overview'&&filter!=='current'&&<Filter label={t.account} value={account} onChange={setAccount}
+          favoriteAccounts={favoriteAccounts} t={{favorites:t.favoritesOnly}}
+          options={[['all',local('Все аккаунты','All accounts','所有账户')],...visible.map(r=>[r.id,r.name]),
+            ...(multi?[['multiInstance',t.multiInstance]]:[])]}/>}
+        {tab==='overview'&&<div className="tm-segment">{[t.remaining,t.used].map((name,i)=><button aria-pressed={isUsed===!!i} key={i}
+          onClick={()=>setUsed?setUsed(!!i):setPrefs({showUsed:!!i})}>{name}</button>)}</div>}
+        {tab==='overview'&&scope==='multiInstance'&&<Filter multiInstance label={t.multiInstance}
+          options={visible.map(r=>[r.id,r.name])} selectedAccounts={selectedAccounts}
+          onToggleSelectedAccount={id=>setSelected(previous=>toggle(previous,id))}/>}
+      </div>}
+      {tab==='overview'&&<>
+        {refreshError&&<p role="alert">{local('Не удалось обновить данные','Refresh failed','刷新失败')}</p>}
+        {!!enabled.length&&<Visibility drivers={[...new Set(enabled.map(canonicalDriver))]} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
+        <Dashboard rows={selected} {...{layout,now,lang,context,tokenSummary,historyProps,setTab}}
+          runEvents={subscriptions.has('agents')?runEvents:undefined} childrenCount={data.childrenCount}
+          overview={{used:isUsed,allHidden:rows.length>0&&available.length===0,colorThresholds,
+            currentDriver:rows.find(r=>r.id===activeAccountId)?.driver,currentModel:data.model,compatibleModels:data.compatibleModels}}/>
+      </>}
+      {tab==='accounts'&&<Providers rows={visibleTracked} allHidden={tracked.length>0&&visibleTracked.length===0}
+        {...{now,lang,activeAccountId,hiddenAccounts,hiddenGroups,favoriteAccounts,onRemoveAccount}}
+        onToggleAccount={togglePref('hiddenAccounts')} onToggleGroup={togglePref('hiddenGroups')} onToggleFavorite={togglePref('favoriteAccounts')}/>}
+      {tab==='history'&&<HistoryView {...historyProps} onRangeChange={setRange}/>}
+      {tab==='agents'&&<Agents agents={data.agents} childrenCount={data.childrenCount} {...{lang,runEvents}} demo={example}/>}
+      {tab==='report'&&<Report rows={available} {...historyProps} contextWindow={ctx} {...{diagnostics,colorThresholds}}
+        onClearDiagnostics={()=>setDiagnostics(clearDiagnostics)}/>}
+    </main>
+    return <>{panelActive&&content}{detached&&target&&createPortal(content,target)}</>
+  }
+  const body=(panelActive||detached)&&<TabBoundary key={tab} name={t[tabs[tab][1]]} lang={lang}>
+    {subscriptions.has('history')&&HistorySource
+      ?<HistorySource {...{environmentId,useUsageView,range,now}} retentionDays={mergedPrefs.historyRetentionDays}>{renderContent}</HistorySource>
+      :renderContent()}
+  </TabBoundary>
   return <div ref={shell} lang={lang} className={'tm-shell tm-size-'+mergedPrefs.size+' tm-'+theme+(compact?' tm-compact':'')}
     style={{'--tm-opacity':mergedPrefs.opacity/100}}>
     {dragMode&&<div className="tm-drag-bar" data-drag-mode="true" {...handlers}>
@@ -228,42 +381,37 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
       <button onClick={()=>setPrefs({position:null})}>{t.resetPosition}</button>
       <button ref={doneBtnRef} onClick={()=>drag(false)}>{t.done}</button>
     </div>}
-    {/* Keep the original trigger mounted while the panel is open. */}
-    <Bar items={providerBarItems(rows,mergedPrefs.hiddenDrivers,isUsed,lang)}
-      {...{rows,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}}/>
-    {!compact&&<div className="tm-panel" role="region" aria-label={local('Монитор T3','T3 Monitor','T3 监视器')}>
+    <Bar items={providerBarItems(available,hiddenDrivers,isUsed,lang)} rows={available}
+      {...{maxVisible,now,lang,isUsed,colorThresholds,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}}/>
+    {(!compact||detached)&&<div hidden={compact} className={compact?undefined:'tm-panel'} role="region" aria-label={local('Монитор T3','T3 Monitor','T3 监视器')}>
       <div className="tm-top"><div className="tm-logo"><Activity size={21} strokeWidth={2.4}/></div>
         <h2>{settings?t.settings:'Usage Monitor'}</h2><span className="tm-tag">{example?t.demo:t.t3}</span>
+        {!settings&&headerActions}
+        {!settings&&enableSecondaryWindow&&<button type="button" className="tm-popout" aria-label={t.openPopout}
+          title={t.openPopout} aria-pressed={popped} onClick={()=>{setBlocked(false);pop(!popped)}}>↗</button>}
         <button ref={settingsBtnRef} aria-label={settings?t.close:t.settings} title={settings?t.close:t.settings} onClick={()=>configure(!settings)}><GearIcon size={17}/></button>
         <button ref={collapseButton} aria-label={t.collapse} title={t.collapse} onClick={()=>close()}><Minus size={18}/></button>
       </div>
-      {settings?<Settings drivers={[...new Set([...enabled,...(data.tracked??[]).map(r=>r.driver),...mergedPrefs.hiddenDrivers].map(canonicalDriver))]}
-        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,updates,dragBtnRef}} builtForT3Version={capabilities?.builtForT3Version} onDrag={()=>drag(true)}/>:<>
-        <nav>{tabs.map(([name,Icon],i)=><button key={name} aria-pressed={tab===i} onClick={()=>setTab(i)}><Icon size={15}/>{t.tabs[name]}</button>)}</nav>
-        <main>
-          {tab<2&&<div className="tm-tools">
-            <Filter label={t.provider} value={filter} options={[
-              ['all',local('Все провайдеры','All providers','所有提供商')],
-              ...(current?[['current',tab===1?local('Провайдер текущего чата','Chat provider','当前提供商'):local('Аккаунт текущего чата','Chat account','当前账户')]]:[]),
-              ...drivers.map(d=>[d,driverName(d)])]} onChange={v=>{choose(v);setAccount('all')}}/>
-            {tab===0&&filter!=='current'&&<Filter label={t.account} value={account} onChange={setAccount}
-              options={[['all',local('Все аккаунты','All accounts','所有账户')],...visible.map(r=>[r.id,r.name])]}/>}
-            {tab===0?<div className="tm-segment">{[t.remaining,t.used].map((name,i)=><button aria-pressed={isUsed===!!i} key={i}
-              onClick={()=>setUsed?setUsed(!!i):setPrefs({showUsed:!!i})}>{name}</button>)}</div>:
-              <div className="tm-segment">{['24h','7d','30d','90d'].map((v,i)=><button aria-pressed={v===range} key={v}
-                onClick={()=>setRange(v)}>{[t.h24,t.d7,t.d30,t.d90][i]}</button>)}</div>}
-          </div>}
-          {tab===0&&!!enabled.length&&<Visibility drivers={[...new Set(enabled.map(canonicalDriver))]} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
-          <TabBoundary key={tab} name={t.tabs[tabs[tab][0]]} lang={lang}>
-            {tab===0&&<Overview rows={selected} allHidden={rows.length>0&&available.length===0} now={now} used={isUsed} lang={lang}/>}
-            {tab===1&&<HistoryView history={data.history} {...{environmentId,useUsageView}} driver={active} range={range} lang={lang} hiddenDrivers={mergedPrefs.hiddenDrivers}/>}
-            {tab===2&&<Agents agents={data.agents} childrenCount={data.childrenCount} lang={lang}/>}
-            {tab===3&&<Providers rows={visibleTracked} allHidden={tracked.length>0&&visibleTracked.length===0} now={now} lang={lang}/>}
-          </TabBoundary>
-        </main>
-      </>}
+      {blocked&&<p role="alert">{t.popoutBlocked}</p>}
+      {settings?<PanelSettings drivers={[...new Set([...enabled,...tracked.map(r=>r.driver),...hiddenDrivers].map(canonicalDriver))]}
+        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,updates,dragBtnRef,layout,storageHealth,onClearStorageHealth}}
+        builtForT3Version={capabilities?.builtForT3Version} onDrag={()=>drag(true)}/>:nav}
+      {body}
       <footer><div><span className="tm-dot"/>{example?(data.demoLabel??t.demo):local('Данные T3','T3 data','T3 数据')}</div>
-        <div title={tokenTitle}>{t.context} <i><b style={{width:(context??0)+'%'}}/></i>{tokenSummary?tokenSummary+' ('+(context===null?'\u2014':pct(context))+')':context===null?'\u2014':pct(context)}</div></footer>
+        <div title={tokenTitle}>{t.context} <i><b style={{width:(context??0)+'%'}}/></i>{tokenSummary?tokenSummary+' ('+(context===null?'—':pct(context))+')':context===null?'—':pct(context)}</div></footer>
     </div>}
+    {enableSecondaryWindow&&<SecondaryWindow enabled open={popped} theme={theme} bounds={{width:700,height:720}}
+      onClose={()=>pop(false)} onError={()=>{
+        pop(false)
+        setBlocked(true)
+        setDiagnostics(log=>recordDiagnostic(log,{code:'POPOUT_BLOCKED',level:'warn',component:'popout'}))
+      }}>
+      <div lang={lang} className={'t3-monitor tm-size-'+mergedPrefs.size+' tm-'+theme}>
+        <div className="tm-shell"><div className="tm-panel">
+          <div className="tm-top"><h2>Usage Monitor</h2>{headerActions}</div>
+          {nav}<div ref={setTarget}/>
+        </div></div>
+      </div>
+    </SecondaryWindow>}
   </div>
 }

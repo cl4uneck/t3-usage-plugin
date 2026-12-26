@@ -1,43 +1,78 @@
 import React,{useState} from 'react'
+import {Star} from 'lucide-react'
 import {Filter} from './Filter.jsx'
 import {pct} from './format.js'
-import {driverName,windowLabel} from './model.js'
+import {driverName,formatAge,formatResetTime,windowLabel,windowFreshness} from './model.js'
+import {countdown,label} from './Overview.jsx'
 
-import {tr} from './i18n.js'
-import {countdown} from './Overview.jsx'
+function Reading({row,win,group,now,lang}) {
+  const {stale,ageMs}=windowFreshness({...win,live:row.live},row.checked,now)
+  const timed=Number.isFinite(win.reset)
+  const expired=timed&&win.reset<=now
+  const retained=Number.isFinite(win.savedAt)
+  return <div className="tm-reading">
+    <span>{group} · {windowLabel(win,lang)}</span>
+    <strong>{stale&&label(lang,'previously','Previously')+' '}
+      {Number.isFinite(win.used)?pct(100-win.used)+' '+label(lang,'remaining','remaining'):'—'}</strong>
+    {retained&&<small title={new Date(win.savedAt).toLocaleString(lang)}>
+      {label(lang,'carriedReading','Absent from latest response')} · {formatAge(ageMs,lang)}</small>}
+    <span title={timed?new Date(win.reset).toLocaleString(lang):undefined}>
+      {timed?<>{label(lang,'resetAt','Resets')} {formatResetTime(win.reset,lang,now)} · {expired
+        ?label(lang,'expiredReset','Expired · reset unconfirmed'):countdown(win.reset-now,lang)}</>
+        :label(lang,'unknownReset','Reset time unknown')}</span>
+  </div>
+}
 
-export function Providers({rows,now,lang='en',allHidden=false}) {
-  const t=tr(lang)
+export function Providers({rows=[],now=Date.now(),lang='en',allHidden=false,activeAccountId,
+  hiddenAccounts=[],onToggleAccount,hiddenGroups=[],onToggleGroup,favoriteAccounts=[],onToggleFavorite,onRemoveAccount}) {
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const states={enabled:local('Включён','Enabled','已启用'),disabled:local('Отключён','Disabled','已禁用'),missing:local('Нет в списке T3','Missing from T3','未在 T3 中列出')}
   const [status,select]=useState('all')
   const shown=rows.filter(r=>status==='all'||status===r.status)
+    .sort((a,b)=>Number(b.id===activeAccountId)-Number(a.id===activeAccountId))
   return <>
     <div className="tm-tools">
-      <Filter label={t.state} value={status} onChange={select} options={[
-        ['all',local('Все состояния','All states','所有状态')],['enabled',local('Включённые','Enabled','已启用')],['disabled',local('Отключённые','Disabled','已禁用')],['missing',local('Нет в списке T3','Missing from T3','未在 T3 中列出')]
+      <Filter label={label(lang,'state','State')} value={status} onChange={select} options={[
+        ['all',local('Все состояния','All states','所有状态')],['enabled',states.enabled],['disabled',states.disabled],['missing',states.missing]
       ]}/>
-      <span>{local('Аккаунтов','Accounts','账户')} · {shown.length}</span>
+      <span>{label(lang,'tabAccounts','Accounts')} · {shown.length}</span>
     </div>
     <div className="tm-list tm-tracked">
       {!shown.length&&<section>{allHidden?local('Все провайдеры скрыты в настройках.','All providers are hidden in Settings.','所有提供商均已在设置中隐藏。'):local('Нет аккаунтов в этой категории','No accounts in this category','此类别没有账户')}</section>}
-      {shown.map(r=><section key={r.driver+':'+r.id}>
-        <header><strong>{driverName(r.driver)}</strong><em title={r.name}>{r.name}</em>
-          <span className={r.status}>{states[r.status]}</span></header>
-        {!r.groups.length?<small>{local('Нет данных о квоте','No quota data','没有配额数据')}</small>:<>
-          <small>{r.live?local('По данным T3','Reported by T3','T3 数据'):local('Последние данные','Last reading','上次数据')}{Number.isFinite(r.checked)?' · '+new Date(r.checked).toLocaleString(lang,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):local(' · время проверки неизвестно',' · Check time unknown',' · 检查时间未知')}</small>
-          {r.groups.map(g=>g.windows.map(w=>{
-            const timed=Number.isFinite(w.reset)
-            const expired=timed&&w.reset<=now
-            const retained=Number.isFinite(w.savedAt)
-            return <div className="tm-reading" key={g.name+':'+w.key}>
-              <span>{g.name} · {windowLabel(w,lang)}</span>
-              <strong>{!r.live||expired||retained?local('Было ','Previously ','此前 '):''}{pct(100-w.used)}{local(' ост.',' left',' 剩余')}</strong>
-              <span title={timed?new Date(w.reset).toLocaleString(lang):''}>{retained?local('Нет в новом ответе · ','Absent from latest response · ','最新响应未包含 · ')+new Date(w.savedAt).toLocaleString(lang):expired?local('Срок прошёл · сброс не подтверждён','Expired · reset unconfirmed','已过期 · 重置未确认'):timed?local('Ожидаемый сброс через ','Expected reset in ','距离预计重置 ')+countdown(w.reset-now,lang):local('Срок сброса неизвестен','Reset time unknown','重置时间未知')}</span>
+      {shown.map(r=>{
+        const active=r.id===activeAccountId
+        const scoped=r.driver+':'+r.id
+        const accountKey=hiddenAccounts.includes(scoped)?scoped:r.id
+        const favoriteKey=favoriteAccounts.includes(scoped)?scoped:r.id
+        const favorite=favoriteAccounts.includes(favoriteKey)
+        const name=r.name||r.id
+        return <section key={r.driver+':'+r.id} className={active?'tm-account-active':undefined} aria-current={active||undefined}>
+          <header><strong>{driverName(r.driver)}</strong><em title={name}>{name}</em>
+            {active&&<span className="tm-tag">{label(lang,'activeAccount','Active account')}</span>}
+            {onToggleFavorite&&<button type="button" className="tm-favorite" aria-pressed={favorite}
+              aria-label={label(lang,'favorite','Favorite')+' · '+name} onClick={()=>onToggleFavorite(favoriteKey)}>
+              <Star size={16} fill={favorite?'currentColor':'none'}/></button>}
+            <span className={r.status}>{states[r.status]??label(lang,'unknown','Unknown')}</span></header>
+          <div className="tm-tools">
+            <small title={Number.isFinite(r.checked)?new Date(r.checked).toLocaleString(lang):undefined}>
+              {r.live?local('По данным T3','Reported by T3','T3 数据'):local('Последние данные','Last reading','上次数据')} · {Number.isFinite(r.checked)
+                ?formatAge(Math.max(0,now-r.checked),lang):local('Время проверки неизвестно','Check time unknown','检查时间未知')}</small>
+            {onToggleAccount&&<label><input type="checkbox" checked={!hiddenAccounts.includes(accountKey)}
+              aria-label={label(lang,'show','Show')+' · '+name} onChange={()=>onToggleAccount(accountKey)}/>{label(lang,'show','Show')}</label>}
+            {onRemoveAccount&&<button type="button" onClick={()=>onRemoveAccount(r.driver,r.id)}>
+              {label(lang,'removeSnapshot','Remove profile snapshot')}</button>}
+          </div>
+          {!r.groups.length&&<small>{local('Нет данных о квоте','No quota data','没有配额数据')}</small>}
+          {r.groups.map(g=>{
+            const key=[g.name,r.driver+':'+g.name].find(k=>hiddenGroups.includes(k))??r.id+':'+g.name
+            return <div className="tm-group" key={g.name}>
+              {onToggleGroup&&<label className="tm-pool"><input type="checkbox" checked={!hiddenGroups.includes(key)}
+                aria-label={[label(lang,'show','Show'),name,g.name].join(' · ')} onChange={()=>onToggleGroup(key)}/>{g.name}</label>}
+              {g.windows.map(w=><Reading key={w.key} row={r} win={w} group={g.name} now={now} lang={lang}/>)}
             </div>
-          }))}
-        </>}
-      </section>)}
+          })}
+        </section>
+      })}
     </div>
   </>
 }

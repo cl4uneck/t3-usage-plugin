@@ -1,6 +1,6 @@
-import React,{memo,useMemo,useEffect,useState,useCallback} from 'react'
+import React,{memo,useMemo,useEffect,useState,useCallback,useRef} from 'react'
 import {History} from './History.jsx'
-import {track} from './tracking.js'
+import {track,removeProfileSnapshot} from './tracking.js'
 import {canonicalDriver} from './model.js'
 import {normalizeLang} from './i18n.js'
 import {checkForUpdates,shouldCheckUpdates,isUpdateDismissed,compareVersions,compareT3Versions} from './updates.js'
@@ -24,7 +24,10 @@ export const DEFAULT_PREFS={
   checkUpdates:true,
   dismissedUpdate:null,
   dismissedT3Update:null,
-  showUsed:false
+  showUsed:false,
+  hiddenAccounts:[],hiddenGroups:[],favoriteAccounts:[],
+  colorThresholds:{warn:25,danger:10},historyRetentionDays:90,gridPreset:'default',
+  widgetLayout:null,enableSecondaryWindow:false
 }
 
 const clamp=(v,lo,hi,def)=>typeof v==='number'&&Number.isFinite(v)?Math.min(hi,Math.max(lo,v)):def
@@ -33,6 +36,10 @@ export function normalizePrefs(raw) {
   const r=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{}
   const pos=r.position
   const num=v=>typeof v==='number'&&Number.isFinite(v)
+  const strings=v=>Array.isArray(v)?[...new Set(v.filter(x=>typeof x==='string'))]:[]
+  const thresholds=r.colorThresholds
+  const colorThresholds=num(thresholds?.danger)&&num(thresholds?.warn)&&thresholds.danger>=1&&thresholds.danger<thresholds.warn&&thresholds.warn<=95?{danger:thresholds.danger,warn:thresholds.warn}:{warn:25,danger:10}
+  const widgetLayout=Array.isArray(r.widgetLayout)?r.widgetLayout.filter(x=>x&&typeof x.id==='string'&&typeof x.visible==='boolean'&&['sm','md','lg'].includes(x.size)&&num(x.order)).map(({id,visible,size,order})=>({id,visible,size,order})):null
   return {
     lang:['en','ru','zh','auto'].includes(r.lang)?r.lang:'en',
     hiddenDrivers:Array.isArray(r.hiddenDrivers)?[...new Set(r.hiddenDrivers.filter(x=>typeof x==='string').map(canonicalDriver))]:[],
@@ -43,7 +50,11 @@ export function normalizePrefs(raw) {
     checkUpdates:typeof r.checkUpdates==='boolean'?r.checkUpdates:true,
     dismissedUpdate:typeof r.dismissedUpdate==='string'&&r.dismissedUpdate?r.dismissedUpdate:null,
     dismissedT3Update:typeof r.dismissedT3Update==='string'&&r.dismissedT3Update?r.dismissedT3Update:null,
-    showUsed:typeof r.showUsed==='boolean'?r.showUsed:false
+    showUsed:typeof r.showUsed==='boolean'?r.showUsed:false,
+    hiddenAccounts:strings(r.hiddenAccounts),hiddenGroups:strings(r.hiddenGroups),favoriteAccounts:strings(r.favoriteAccounts),
+    colorThresholds,historyRetentionDays:Math.round(clamp(r.historyRetentionDays,7,365,90)),
+    gridPreset:['default','compact','all-accounts','spending'].includes(r.gridPreset)?r.gridPreset:'default',
+    widgetLayout,enableSecondaryWindow:r.enableSecondaryWindow===true
   }
 }
 
@@ -57,10 +68,11 @@ export function useProfilePrefs() {
   return [prefs,setPrefs]
 }
 
-export function detectCapabilities({hasProvidersMap,hasUsageView,builtForT3Version=null,runningT3Version=null}={}) {
+export function detectCapabilities({hasProvidersMap,hasUsageView,hasRefreshRpc=false,hasSecondaryWindow=false,builtForT3Version=null,runningT3Version=null}={}) {
   return {
     mode:'custom-frontend',hasStorage:hasStorage(),hasUsageHistory:!!hasUsageView,
-    hasProvidersMap:!!hasProvidersMap,hasSecondaryWindow:false,builtForT3Version,runningT3Version
+    hasProvidersMap:!!hasProvidersMap,hasSecondaryWindow:!!hasSecondaryWindow,builtForT3Version,runningT3Version,
+    ...(hasRefreshRpc?{hasRefreshRpc:true}:{})
   }
 }
 
@@ -130,21 +142,45 @@ export function useClock(intervalMs=30000) {
 
 export function useTracking(environmentId,providersByEnvironment,fallbackProviders,now) {
   const mapped=providersByEnvironment?.get?.(environmentId)
-  const key='tracking-v1-'+environmentId
-  const previous=useStored(key,empty)
+  const key='tracking-v2-'+environmentId
+  const stored=useStored(key,undefined)
+  const legacy=useStored('tracking-v1-'+environmentId,empty)
+  const previous=stored===undefined?legacy:stored
   // A transient empty chat fallback does not mean a provider was removed.
-  const fallback=Array.isArray(fallbackProviders)&&!fallbackProviders.length&&previous?.length?null:fallbackProviders
+  const fallback=Array.isArray(fallbackProviders)&&!fallbackProviders.length&&(Array.isArray(previous)?previous.length:previous?.snapshots?.length)?null:fallbackProviders
   const providers=Array.isArray(mapped)?mapped:fallback
   const sourceScope=Array.isArray(mapped)?'environment':Array.isArray(fallback)?'chat-fallback':'unavailable'
   const {result,observedNow}=useMemo(()=>{
     const observedNow=Math.max(now,Date.now())
-    return {result:track(previous,providers,observedNow),observedNow}
-  },[previous,providers,now])
+    return {result:track(previous,providers,observedNow,{environmentId}),observedNow}
+  },[previous,providers,now,environmentId])
   useEffect(()=>{
-    if(environmentId&&Array.isArray(providers)&&JSON.stringify(previous)!==JSON.stringify(result.cache))
+    if(environmentId&&((stored===undefined&&Array.isArray(legacy))||(Array.isArray(providers)&&JSON.stringify(previous)!==JSON.stringify(result.cache))))
       setStored(key,result.cache)
-  },[key,previous,result,environmentId,providers])
-  return {rows:result.rows,sourceScope,observedNow}
+  },[key,previous,result,environmentId,providers,stored,legacy])
+  const removeAccount=useCallback((driver,id)=>{
+    if(!environmentId) return
+    const current=getStored(key,undefined)??getStored('tracking-v1-'+environmentId,empty)
+    setStored(key,removeProfileSnapshot(current,driver,id))
+  },[key,environmentId])
+  return {rows:result.rows,sourceScope,observedNow,removeAccount}
+}
+
+export function useRefreshAction(onRefreshUsage) {
+  const [refreshing,setRefreshing]=useState(false)
+  const [lastRefreshAt,setLastRefreshAt]=useState(null)
+  const [refreshError,setRefreshError]=useState(null)
+  const active=useRef(false)
+  const refresh=useCallback(async()=>{
+    if(active.current||typeof onRefreshUsage!=='function') return
+    active.current=true
+    setRefreshing(true)
+    setRefreshError(null)
+    try { await onRefreshUsage(); setLastRefreshAt(Date.now()) }
+    catch(error) { setRefreshError(error) }
+    finally { active.current=false; setRefreshing(false) }
+  },[onRefreshUsage])
+  return {refreshing,lastRefreshAt,refreshError,canRefresh:typeof onRefreshUsage==='function',refresh}
 }
 
 const updateKey='update-check-v1'
@@ -210,10 +246,11 @@ export function isT3VersionMismatch(builtForT3Version,runningT3Version) {
 export function buildUsageInput(range,now=Date.now()) {
   const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
   const format=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})
-  const hourly=range==='24h'
+  const hourly=range==='24h'||range==='day'||!['week','month','7d','30d','90d'].includes(range)
+  const days={week:7,month:30,'7d':7,'30d':30,'90d':90}[range]
   const until=new Date(now),since=new Date(now)
   if(hourly) since.setTime(until.getTime()-86400000)
-  else since.setDate(until.getDate()-parseInt(range,10)+1)
+  else since.setDate(until.getDate()-days+1)
   return {
     sinceDay:format.format(since),untilDay:format.format(until),timeZone,
     resolution:hourly?'hour':'day',

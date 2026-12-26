@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.9.0]
+
+- Expanded the panel into five tabs: **Overview**, **Accounts**, **History**, **Agents**, and **Report**.
+- Added native **Refresh**, login-generation and multi-environment tracking isolation, unified quota freshness and window derivation, and custom display color thresholds.
+- Added a local history store with 90-day retention, JSON backup/restore, and CSV export.
+- Added a configurable widget grid with layout presets and a unified **Report** tab with manual redacted local diagnostics export.
+- Added run-tree aggregation, TPS/TTFT metrics, and improved quota forecasting on **Agents** and **Overview**.
+- Added an optional renderer pop-out window (off by default).
+- Added an optional local companion daemon (all features off by default) with alert notifications, local IPC, token-protected REST/SSE, a stdio MCP server (with `scripts/register-mcp.mjs` and the read-only agent skill), an anonymized OBS browser source, opt-in LAN pairing, and a Raspberry Pi kiosk module.
+- Added community governance files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`) and repository issue/PR templates and CI checks.
+
 ## [0.3.0]
 
 - T3 Usage Monitor now runs as a Custom Frontend in T3 Code. The prebuilt ZIP for this release targets T3 Code 0.1.18. You can switch back at any time with **View → Restore Bundled Frontend**.

@@ -1,7 +1,7 @@
 # T3 Usage Monitor
 
 See provider quotas, reset times and remaining context without leaving your chat.<br>
-This Custom Frontend adds a compact panel to T3 Code. The v0.3.0 prebuilt download targets T3 Code 0.1.18.
+This Custom Frontend adds a compact panel to T3 Code. The v0.9.0 prebuilt download targets T3 Code 0.1.18.
 
 [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Screenshots & offline demo](#screenshots--offline-demo) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE)
 
@@ -57,7 +57,7 @@ If detection fails or you have multiple copies of T3 Code, specify the version y
 **Windows PowerShell**
 
 ```powershell
-$zip = 't3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip'
+$zip = 't3-usage-monitor-frontend-v0.9.0-t3-0.1.18.zip'
 (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
 Select-String -Path SHA256SUMS -SimpleMatch "  $zip"
 ```
@@ -65,7 +65,7 @@ Select-String -Path SHA256SUMS -SimpleMatch "  $zip"
 **Linux**
 
 ```sh
-zip=t3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip
+zip=t3-usage-monitor-frontend-v0.9.0-t3-0.1.18.zip
 sha256sum "$zip"
 grep -F "  $zip" SHA256SUMS
 ```
@@ -73,7 +73,7 @@ grep -F "  $zip" SHA256SUMS
 **macOS**
 
 ```sh
-zip=t3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip
+zip=t3-usage-monitor-frontend-v0.9.0-t3-0.1.18.zip
 shasum -a 256 "$zip"
 grep -F "  $zip" SHA256SUMS
 ```
@@ -102,14 +102,17 @@ Like any Custom Frontend, this one runs with T3 Code’s desktop permissions. On
 
 The monitor stores preferences and recent quota readings locally. Optional GitHub Releases checks are on by default and cache results for 12 hours. The monitor sends no personal details, credentials, chats or usage data with the request. GitHub receives normal connection information, including your IP address. Turn off **Settings → Check for updates** in the monitor to stop these requests. The T3 Code version comparison runs locally.
 
-## Features (v0.3.0)
+## Features (v0.9.0)
 
 - **Compact bar** shows quotas and context space. Hover for reset times or click to open the panel.
-- **Quotas** lets you switch between used and remaining percentages, filter by provider or account and see forecasts when enough readings are available.
-- **Usage** charts tokens over 24 hours or 7, 30 or 90 days. Cost estimates indicate when pricing is incomplete.
-- **Agents** shows the subagent count for the current chat. Per-agent token totals appear only in the demo.
-- **Providers** shows account status and flags stale readings.
-- **Settings** lets you hide providers, move the bar, change its size and opacity, and choose English, Russian or Chinese.
+- **Overview** combines a configurable widget grid with layout presets, native **Refresh**, remaining/used toggle, provider/account filters, forecasts and custom display color thresholds.
+- **Accounts** shows connected account status, login-generation tracking isolation and flags stale readings.
+- **History** charts tokens over 24 hours or 7, 30 or 90 days with a local 90-day store, JSON backup/restore and CSV export. Cost estimates indicate when pricing is incomplete.
+- **Agents** shows the subagent run tree for the current chat along with TPS and TTFT metrics. Per-agent token totals appear only in the demo.
+- **Report** provides a unified local report view and a manual redacted diagnostics export.
+- **Settings** lets you hide providers, move the bar, change its size and opacity, configure display color thresholds, and choose English, Russian or Chinese.
+- **Optional pop-out window** (off by default) lets you detach the monitor into a separate renderer window.
+- **Optional local companion daemon** (all modules off by default) adds alert notifications, local IPC, token-protected REST/SSE, a stdio MCP server (with `scripts/register-mcp.mjs` and the `skills/t3-usage-monitor-read` skill), an anonymized OBS browser source, opt-in LAN pairing and a Raspberry Pi kiosk module.
 
 ## Screenshots & Offline Demo
 

@@ -241,7 +241,10 @@ export async function checkLifecycle(page) {
   await click('Квоты')
   await page.evaluate(()=>window.refresh(false))
   await page.evaluate(()=>window.refresh(true,31))
-  assert.equal(await page.locator('.tm-window strong').first().textContent(),'—')
+  const stale=page.locator('.tm-window').first()
+  assert.equal(await stale.evaluate(el=>el.classList.contains('stale')),true)
+  assert.equal(await stale.locator('strong').textContent(),'69%')
+  assert.match(await stale.locator('small').textContent(),/Устарело/)
   await click('Свернуть')
   await page.evaluate(()=>window.refresh(true,9,false,Date.now()+1000))
   assert.match(await pill.innerText(),/91%/)
@@ -253,10 +256,11 @@ export async function checkLifecycle(page) {
     window.refresh(true,17,false,observed-15000,new Date(observed-10000).toISOString())
   })
   const expired=page.locator('.tm-window')
-  assert.equal(await expired.locator('strong').textContent(),'—')
-  assert.equal(await expired.locator('small').textContent(),'Обновить')
-  assert.match(await expired.getAttribute('title'),/\(—\)$/)
-  assert.equal(await page.locator('.tm-insights .ok strong').textContent(),'Нет рекомендации')
+  assert.equal(await expired.evaluate(el=>el.classList.contains('stale')),true)
+  assert.equal(await expired.locator('strong').textContent(),'83%')
+  assert.match(await expired.locator('small').textContent(),/Устарело/)
+  assert.match(await expired.getAttribute('title'),/Сброс ·/)
+  assert.equal(await page.locator('.tm-insights .ok').count(),0)
   await click('Свернуть')
   await checkFocus()
   await page.evaluate(()=>window.refresh(true,17,false,Date.now()))
@@ -370,12 +374,16 @@ export async function checkUpdates(page) {
 
 export async function checkPartialCosts(page) {
   await mountHost(page)
-  await page.evaluate(()=>{window.mockUsage={environments:[{environmentId:'test',isConnected:true,canReadDiagnostics:true,summary:{buckets:[
-    {day:'2026-12-01',provider:'codex',model:'fixture',totals:{uncachedInputTokens:1000},costUsd:693.34,unpricedRecords:1},
-    {day:'2026-12-02',provider:'codex',model:'fixture',uncachedInput:50,costUsd:null}
-  ]}},{environmentId:'other',summary:{buckets:[{output:123456,costUsd:100}]}}]}})
+  await page.evaluate(()=>{
+    const day=offset=>new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()+offset*86400000))
+    window.day1=day(-1); window.day2=day(0)
+    window.mockUsage={environments:[{environmentId:'test',isConnected:true,canReadDiagnostics:true,summary:{buckets:[
+      {day:window.day1,provider:'codex',model:'fixture',totals:{uncachedInputTokens:1000},costUsd:693.34,unpricedRecords:1},
+      {day:window.day2,provider:'codex',model:'fixture',uncachedInput:50,costUsd:null}
+    ]}},{environmentId:'other',summary:{buckets:[{output:123456,costUsd:100}]}}]}})
   await page.locator('.tm-pill').click()
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
+  await page.getByRole('button',{name:'7 \u0434',exact:true}).click()
   assert.match(await page.locator('.tm-metrics').innerText(),/~\$693\.34/)
   assert.match(await page.locator('.tm-model').innerText(),/~\$693\.34/)
   const ticks=page.locator('.tm-yaxis span')
@@ -390,16 +398,29 @@ export async function checkPartialCosts(page) {
     return labels.every((label,i)=>{const a=label.getBoundingClientRect(),b=bars[i].getBoundingClientRect();return Math.abs((a.left+a.right-b.left-b.right)/2)<1})
   }))
   assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/1,000.*\$693\.34|1\s000.*\$693\.34/)
-  await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
-  await page.evaluate(()=>{window.mockUsage.environments[0].summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:0},{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  await page.evaluate(()=>{
+    window.teardown()
+    localStorage.removeItem('t3-usage-monitor:history-v1-test')
+    window.mockUsage.environments[0].summary.buckets=[{day:window.day1,provider:'codex',model:'fixture',costUsd:0},{day:window.day2,provider:'codex',model:'fixture',costUsd:null}]
+    window.mount()
+  })
+  await page.locator('.tm-pill').click()
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
+  await page.getByRole('button',{name:'7 \u0434',exact:true}).click()
   assert.match(await page.locator('.tm-metrics').innerText(),/~\$0\.00/)
   assert.match(await page.locator('.tm-model').innerText(),/~\$0\.00/)
-  assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/~\$0\.00/)
-  await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
-  await page.evaluate(()=>{window.mockUsage.environments[0].summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/\$0/)
+  assert.match(await page.locator('.tm-bars div').nth(1).getAttribute('title'),/Some records are not priced|не|priced/i)
+  await page.evaluate(()=>{
+    window.teardown()
+    localStorage.removeItem('t3-usage-monitor:history-v1-test')
+    window.mockUsage.environments[0].summary.buckets=[{day:window.day2,provider:'codex',model:'fixture',costUsd:null}]
+    window.mount()
+  })
+  await page.locator('.tm-pill').click()
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
-  assert.match(await page.locator('.tm-metrics').innerText(),/\u041d\u0435\u043f\u043e\u043b\u043d\u0430\u044f/)
+  await page.getByRole('button',{name:'7 \u0434',exact:true}).click()
+  assert.match(await page.locator('.tm-metrics').innerText(),/\u2014/)
   assert.match(await page.locator('.tm-model').innerText(),/\u2014/)
   await page.evaluate(()=>window.teardown())
 }
@@ -472,12 +493,14 @@ export async function checkHotfix(page) {
   })
   assert.equal(outside,false)
   await page.evaluate(()=>{
+    const day=offset=>new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()+offset*86400000))
     window.setProviders([{instanceId:'c',driver:'claudeAgent',displayName:'Claude fixture',enabled:true}])
-    window.mockUsage={summary:{buckets:[{day:'2026-12-01',provider:'claude',model:'hidden-model',uncachedInput:100,costUsd:1},{day:'2026-12-02',provider:'codex',model:'visible-model',uncachedInput:5,costUsd:0}]}}
+    window.mockUsage={summary:{buckets:[{day:day(-1),provider:'claude',model:'hidden-model',uncachedInput:100,costUsd:1},{day:day(0),provider:'codex',model:'visible-model',uncachedInput:5,costUsd:0}]}}
     writeStored('prefs-v2',{...readStored('prefs-v2'),hiddenDrivers:['claudeAgent'],checkUpdates:false})
   })
   assert.equal(await page.evaluate(()=>window.pendingSignal.aborted),true)
   await page.getByRole('button',{name:'Расход',exact:true}).click()
+  await page.getByRole('button',{name:'7 д',exact:true}).click()
   assert.equal(await page.locator('.tm-model').count(),1)
   assert.match(await page.locator('.tm-model').innerText(),/visible-model/)
   assert.equal(await page.locator('.tm-bars div').count(),1)

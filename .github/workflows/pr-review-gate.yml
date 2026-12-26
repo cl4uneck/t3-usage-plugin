@@ -1,0 +1,57 @@
+name: PR review gate
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check evidence, test changes and privacy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          body = event['pull_request'].get('body') or ''
+          base, head = os.environ['BASE_SHA'], os.environ['HEAD_SHA']
+          errors = []
+          def section(name):
+              match = re.search(r'^##\s*' + name + r'\s*\n(.*?)(?=^##\s|\Z)', body, re.I | re.M | re.S)
+              return match.group(1).strip() if match else ''
+          evidence = section('Verification evidence')
+          if not re.search(r'(?i)exit\s*(?:code)?\s*[:=]?\s*\d+', evidence) or not re.search(r'(?i)\b(?:npm|node|python|npx|git)\b', evidence):
+              errors.append('Verification evidence must include a command and exit code.')
+          review = section('Independent AI/Maintainer review')
+          if head.lower() not in review.lower() or not re.search(r'https://\S+', review):
+              errors.append('Independent review must include a reference URL and the current full HEAD SHA.')
+          diff = subprocess.check_output(['git', 'diff', '--no-ext-diff', '--unified=0', base + '...' + head, '--', 'tests/'], text=True)
+          if re.search(r'^-(?!-)', diff, re.M):
+              justification = section('Test justification')
+              if len(justification) < 20 or re.search(r'(?i)^(?:n/?a|none|explain removed or weakened tests, if applicable\.)$', justification):
+                  errors.append('Removed test lines require a substantive test justification.')
+          names = subprocess.check_output(['git', 'diff', '--name-only', '--diff-filter=ACMR', '-z', base + '...' + head]).split(b'\0')
+          # Assemble sensitive markers to avoid embedding private identifiers in this file.
+          markers = [bytes.fromhex('6c657631706573').decode(), bytes.fromhex('74332d75736167652d6d6f6e69746f722d646576').decode()]
+          paths = re.compile(r'(?i)(?:[a-z]:\\(?:users\\|[^\s\\]+\\)|/(?:Users|home)/[^\s/]+/)')
+          for raw in filter(None, names):
+              name = os.fsdecode(raw)
+              data = subprocess.check_output(['git', 'show', head + ':' + name])
+              content = data.decode('utf-8', errors='ignore')
+              if any(marker.lower() in content.lower() for marker in markers) or paths.search(content):
+                  errors.append('Privacy marker found in changed file: ' + name)
+          if errors:
+              print('\n'.join(errors))
+              sys.exit(1)
+          print('PR evidence and changed-file checks passed.')
+          PY

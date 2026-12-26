@@ -11,7 +11,8 @@ test('Custom Frontend has no extension manifest or global APIs',()=>{
     assert.doesNotMatch(source,/\bhost\s*(?:\?\.|\.|\[)/,file)
     assert.doesNotMatch(source,/\b(?:useSend|XMLHttpRequest|WebSocket|EventSource)\s*\(/,file)
     if(file!=='updates.js') assert.doesNotMatch(source,/\bfetch\b/,file)
-    if(['model.js','forecast.js','tracking.js','quotas.js','i18n.js','format.js','updates.js'].includes(file))
+    assert.doesNotMatch(source,/(?:from\s*|import\s*\(?)['"]\.\.\/(?:core|daemon)(?:\/|['"])/,file)
+    if(['model.js','forecast.js','tracking.js','quotas.js','i18n.js','format.js','updates.js','historyStore.js','runs.js','grid.js','diagnostics.js'].includes(file))
       assert.doesNotMatch(source.replace(/^\s*\/\/.*$/gm,''),/(?:from\s*|import\s*\(?)['"]react(?:\/[^'"]*)?['"]|\b(?:window|document|localStorage)\b/,file)
     if(!['preview.jsx','demo.js'].includes(file)) assert.doesNotMatch(source,/(?:from\s*|import\s*\(?)['"][^'"]*(?:demo\.js|preview\.jsx)['"]/,file)
   }
