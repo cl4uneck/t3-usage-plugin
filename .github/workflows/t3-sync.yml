@@ -1,0 +1,76 @@
+name: T3 Code compatibility
+on:
+  schedule:
+    - cron: '17 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the latest stable T3 Code release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/pingdotgg/t3code/releases/latest --jq '.tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected T3 tag $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          git clone --depth 1 --branch "$tag" https://github.com/pingdotgg/t3code.git upstream
+      - name: Compare ChatView and check the patch
+        id: patch
+        run: |
+          git -C upstream fetch --depth 1 origin refs/tags/v0.1.18:refs/tags/v0.1.18
+          chat=apps/web/src/components/ChatView.tsx
+          if ! git -C upstream diff --exit-code v0.1.18 HEAD -- "$chat" > "$RUNNER_TEMP/ChatView.diff"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::ChatView.tsx changed since v0.1.18. Review the diff before adding support."
+            head -n 250 "$RUNNER_TEMP/ChatView.diff"
+          fi
+          if ! git -C upstream apply --check --verbose "$GITHUB_WORKSPACE/patches/0.1.18.patch"; then
+            echo "::error::The Usage Monitor patch no longer applies. Check the rejected context above."
+            exit 1
+          fi
+      - name: Set up Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          working-directory: upstream
+          node-version-file: package.json
+          run-install: false
+          cache: false
+      - name: Build and verify the latest frontend
+        env:
+          APP_VERSION: ${{ steps.upstream.outputs.version }}
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: pingdotgg/t3code
+          T3CODE_WEB_SOURCEMAP: 'false'
+        run: |
+          archive="$GITHUB_WORKSPACE/t3-usage-monitor-frontend-sync-t3-$APP_VERSION.zip"
+          git -C upstream apply "$GITHUB_WORKSPACE/patches/0.1.18.patch"
+          cp dist/usage-monitor.{mjs,css} upstream/apps/web/src/components/usage-monitor/
+          cd upstream
+          vp i --frozen-lockfile --filter '@t3tools/web...'
+          cd apps/web
+          vp build
+          test -s dist/index.html
+          cd dist
+          zip -qr "$archive" .
+          unzip -tq "$archive"
+          unzip -p "$archive" index.html | cmp - index.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-${{ steps.upstream.outputs.tag }}
+          path: t3-usage-monitor-frontend-sync-t3-*.zip
+          if-no-files-found: error
+      - name: Require review of upstream ChatView changes
+        if: steps.patch.outputs.changed == 'true'
+        run: |
+          echo "::error::ChatView.tsx differs from v0.1.18. See the comparison above and review the built frontend."
+          exit 1

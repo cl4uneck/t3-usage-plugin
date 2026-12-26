@@ -1,4 +1,6 @@
 import test from 'node:test'
+import {buildSync} from 'esbuild'
+import {getStored,setStored,subscribeStored,resetStorageCache} from '../src/storage.js'
 import assert from 'node:assert/strict'
 import {canonicalDriver,driverName,minute,suggest,tokens,totals} from '../src/model.js'
 import {forecast} from '../src/forecast.js'
@@ -57,4 +59,80 @@ test('forecast remains continuous until depletion and totals exclude negative va
   for(const age of [11,15,18]) assert.equal(forecast(points,(20+age)*minute).risk,true)
   const result=totals([{uncachedInput:-1,output:-2,cacheRead:-3,cacheWrite:4},{uncachedInput:5,output:6,cacheRead:7,cacheWrite:-8}])
   assert.deepEqual([result.input,result.output,result.cache,result.tokens],[5,6,11,22])
+})
+
+const adapter=buildSync({entryPoints:['./src/host'],format:'esm',bundle:true,write:false,platform:'node'}).outputFiles[0].text
+const {buildUsageInput,adaptUsageView,isT3VersionMismatch,detectCapabilities}=
+  await import('data:text/javascript;base64,'+Buffer.from(adapter).toString('base64'))
+
+test('usage inputs are exact hourly windows or inclusive calendar days',()=>{
+  const now=Date.parse('2026-03-29T11:02:03.456Z')
+  const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
+  const day=date=>new Date(date).toLocaleDateString('sv-SE',{timeZone})
+  assert.deepEqual(buildUsageInput('24h',now),{
+    sinceDay:day(now-86400000),untilDay:day(now),timeZone,resolution:'hour',
+    sinceTime:'2026-03-28T11:02:03.456Z',untilTime:'2026-03-29T11:02:03.456Z',provisional:true,maxStaleMs:300000
+  })
+  for(const days of [7,30,90]) {
+    const start=new Date(now)
+    start.setDate(start.getDate()-days+1)
+    assert.deepEqual(buildUsageInput(days+'d',now),{
+      sinceDay:day(start),untilDay:day(now),timeZone,resolution:'day',provisional:true,maxStaleMs:300000
+    })
+  }
+})
+
+test('T3 usage selects the current environment, flattens native totals and respects access',()=>{
+  const bucket={provider:'codex',model:'test',day:'2026-12-01',totals:{
+    uncachedInputTokens:9,cachedInputTokens:4,cacheCreationTokens:1,outputTokens:6,reasoningTokens:3
+  },costUsd:1,unpricedRecords:1}
+  const env=(environmentId,buckets,extra)=>({environmentId,isConnected:true,canReadDiagnostics:true,summary:{buckets},...extra})
+  const view={environments:[env('a',[bucket]),env('b',[{...bucket},{output:5}]),
+    env('off',[{output:90}],{isConnected:false}),env('blocked',[{output:80}],{canReadDiagnostics:false})]}
+  const result=adaptUsageView(view,'a')
+  assert.equal(result.status,'ready')
+  assert.deepEqual(totals(result.summary.buckets),{tokens:20,input:9,output:6,cache:5,cost:1,priced:true,unpriced:true})
+  for(const id of ['other','off']) {
+    assert.deepEqual(adaptUsageView(view,id),{status:'unavailable',summary:{buckets:[]}})
+    assert.deepEqual(adaptUsageView({...view,isPending:true},id),{status:'loading',summary:{buckets:[]}})
+  }
+  for(const id of [null,undefined,'all']) assert.equal(totals(adaptUsageView(view,id).summary.buckets).tokens,25)
+  const source=(id,n,readAt)=>({canReadDiagnostics:true,isConnected:true,summary:{
+    readAt,sources:[{fingerprint:{provider:'codex',physicalSourceId:id}}],
+    buckets:[{...bucket,totals:{outputTokens:n}}]
+  }})
+  const mirrored={environments:[source('shared',4,'2026-01-01'),source('shared',8,'2026-01-02'),source('distinct',8,'2026-01-01')]}
+  assert.equal(totals(adaptUsageView(mirrored,'all').summary.buckets).tokens,16)
+  assert.deepEqual(adaptUsageView(view,'blocked'),{status:'unavailable',summary:{buckets:[]}})
+  for(const missing of [null,{}, {canReadDiagnostics:false,summary:{buckets:[bucket]}}])
+    assert.equal(adaptUsageView(missing,'a').status,'unavailable')
+  assert.equal(adaptUsageView({isPending:true},'a').status,'loading')
+  assert.equal(adaptUsageView({environmentId:'b',summary:{buckets:[bucket]}},'a').status,'unavailable')
+  assert.equal(adaptUsageView({summary:{buckets:[bucket]}},'a').status,'ready')
+  assert.equal(adaptUsageView({environments:[],summary:{buckets:[bucket]}},'a').status,'unavailable')
+  assert.equal(adaptUsageView({summary:{buckets:[]}},null).status,'ready')
+})
+
+test('native capability and version checks tolerate absent inputs',()=>{
+  assert.deepEqual(detectCapabilities({hasProvidersMap:true,hasUsageView:true}),{
+    mode:'custom-frontend',hasStorage:false,hasUsageHistory:true,hasProvidersMap:true,
+    hasSecondaryWindow:false,builtForT3Version:null,runningT3Version:null
+  })
+  assert.deepEqual(isT3VersionMismatch('0.1.17','0.1.18'),{builtFor:'0.1.17',running:'0.1.18'})
+  for(const v of ['0.1.17','0.1.18','',null,42,'invalid']) assert.equal(isT3VersionMismatch('0.1.18',v),null)
+})
+
+test('inaccessible storage still supports reactive, stable in-memory snapshots',()=>{
+  resetStorageCache()
+  let calls=0
+  const unsubscribe=subscribeStored('test',()=>calls++)
+  setStored('test',{n:1})
+  const value=getStored('test')
+  setStored('test',{n:1})
+  assert.equal(getStored('test'),value)
+  assert.deepEqual(value,{n:1})
+  assert.equal(calls,1)
+  unsubscribe()
+  resetStorageCache()
+  assert.equal(getStored('test',null),null)
 })

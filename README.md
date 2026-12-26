@@ -1,75 +1,128 @@
 # T3 Usage Monitor
 
-**v0.2.2** · [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
+See provider quotas, reset times and remaining context without leaving your chat.<br>
+This Custom Frontend adds a compact panel to T3 Code. The v0.3.0 prebuilt download targets T3 Code 0.1.18.
 
-See how much quota you have left and when it resets without leaving your T3 Code chat. Click anywhere on the slimmer bar at the top of chat to compare accounts, check usage forecasts and explore token history.
+[Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Screenshots & offline demo](#screenshots--offline-demo) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE)
 
-## Features (v0.2.2)
+## Install with Your Agent
 
-- See provider icons, quota periods and context usage at a glance. Hover for reset times or expand the bar to see providers behind the `+N` count.
-- Switch between used and remaining quota, filter by account and review token usage over 24 hours or 7, 30 or 90 days.
-- Track context usage in the panel footer with a progress bar and token counts.
-- Read token totals against the labeled Y-axis in **Usage**. Check estimated API costs overall and by model. A `~$...` amount covers only the records with known prices.
-- Check provider status and available subagent information. Detail depends on what T3 Code reports.
-- Hide providers without changing your chat model. In Settings, adjust the polling interval, size and opacity, or enable drag mode to move the bar. Reset its position at any time.
-- The panel follows your theme and opens in English by default. Choose English, Russian or Chinese in the panel’s **Settings**. Press Escape or click outside to collapse the panel.
-- Get an optional update badge and dismiss it for a specific version.
+Paste this into any T3 Code thread.
 
-Designed for T3 Code Extensions 0.1.16 (API 8). The monitor stays inside T3 Code because API 8 does not support a separate window.
+```text
+Install T3 Usage Monitor for me from https://github.com/cl4uneck/t3-usage-plugin
+
+Read the installer for my OS first (install.ps1 on Windows or install.sh on macOS/Linux). Tell me in a few lines what it does, then run the script you reviewed.
+
+Let it detect my T3 Code version and verify the prebuilt ZIP against SHA256SUMS. If there is no matching ZIP, use the source build fallback. Stop if a checksum fails.
+
+When it finishes, give me the frontend folder path and the remaining clicks in T3 Code.
+```
+
+## Quick Install (Terminal)
+
+Choose one method. The one-liners download and run a script from this repository. Review [install.ps1](install.ps1) or [install.sh](install.sh) before running it.
+
+**Windows PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/install.ps1 | iex
+```
+
+**macOS or Linux** with Bash, curl, unzip and either Python 3 or Node.js
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/install.sh | bash
+```
+
+**Node.js 22+** from the repository root or the extracted module ZIP
+
+```sh
+node install.mjs
+```
+
+If detection fails or you have multiple copies of T3 Code, specify the version you use. For example, run `node install.mjs 0.1.18`.
+
+## Apply in T3 Code (3 clicks)
+
+1. Open **View → Use Custom Frontend…**. On Windows or Linux, press `Alt` if the menu bar is hidden.
+2. Paste the folder path the installer copied to your clipboard. If the clipboard is unavailable, copy the path from the terminal.
+3. Choose **Trust and Use**.
+
+## Manual Install (Prebuilt ZIP + SHA256SUMS)
+
+1. In [GitHub Releases](https://github.com/cl4uneck/t3-usage-plugin/releases), download `t3-usage-monitor-frontend-vX.Y.Z-t3-<version>.zip` for your exact T3 Code version and `SHA256SUMS` from the same release. The module ZIP is for building from source.
+2. Open a terminal in the download folder. Use the command for your OS, replacing the example filename if needed.
+
+**Windows PowerShell**
+
+```powershell
+$zip = 't3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip'
+(Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+Select-String -Path SHA256SUMS -SimpleMatch "  $zip"
+```
+
+**Linux**
+
+```sh
+zip=t3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip
+sha256sum "$zip"
+grep -F "  $zip" SHA256SUMS
+```
+
+**macOS**
+
+```sh
+zip=t3-usage-monitor-frontend-v0.3.0-t3-0.1.18.zip
+shasum -a 256 "$zip"
+grep -F "  $zip" SHA256SUMS
+```
+
+Compare the two 64-character hashes, ignoring letter case. **Stop if they differ or there is no single entry for that exact filename.**
+
+Extract the verified ZIP to a folder you will keep. In **View → Use Custom Frontend…**, select the folder containing `index.html` and choose **Trust and Use**.
+
+## Updates & Rollback
+
+Run the installer again to update the same folder in place. It uses a matching prebuilt ZIP when available. For other versions, including nightlies, it can try a source build using Node.js 22+, npm and Git. This requires a matching T3 Code source tag and a compatible patch. The installer can download Vite+ if needed.
+
+The compact bar can show two badges. **↑ vX.Y.Z** means a new monitor release is available. **T3 vX.Y.Z** means your desktop app is newer than the selected frontend. Click either badge to open **Settings**, copy the update command or visit Releases.
+
+For a manual installation, verify and extract the new ZIP and select its folder again.
+
+To switch back in one step, choose **View → Restore Bundled Frontend**.
+
+## Custom Themes
+
+Keep using **Settings → Appearance**, themes from Open VSX or files in `~/.t3/userdata/themes/`. The installer leaves your themes untouched. The panel reads T3 Code’s CSS variables and follows your active theme automatically.
+
+## Security & Privacy
+
+Like any Custom Frontend, this one runs with T3 Code’s desktop permissions. Only choose **Trust and Use** for code you trust. You can inspect the [source](src/), [patches](patches/) and [build checks](.github/workflows/check.yml). CI checks builds and patch compatibility. SHA-256 verifies that your download matches the published file. It cannot establish whether the publisher is trustworthy.
+
+The monitor stores preferences and recent quota readings locally. Optional GitHub Releases checks are on by default and cache results for 12 hours. The monitor sends no personal details, credentials, chats or usage data with the request. GitHub receives normal connection information, including your IP address. Turn off **Settings → Check for updates** in the monitor to stop these requests. The T3 Code version comparison runs locally.
+
+## Features (v0.3.0)
+
+- **Compact bar** shows quotas and context space. Hover for reset times or click to open the panel.
+- **Quotas** lets you switch between used and remaining percentages, filter by provider or account and see forecasts when enough readings are available.
+- **Usage** charts tokens over 24 hours or 7, 30 or 90 days. Cost estimates indicate when pricing is incomplete.
+- **Agents** shows the subagent count for the current chat. Per-agent token totals appear only in the demo.
+- **Providers** shows account status and flags stale readings.
+- **Settings** lets you hide providers, move the bar, change its size and opacity, and choose English, Russian or Chinese.
 
 ## Screenshots & Offline Demo
 
-Download the [offline demo](artifacts/demo.html) and open it in a browser. It uses sample data and works without T3 Code or an internet connection.
+Download [demo.html](artifacts/demo.html) and open it in a browser. It uses sample data and works offline without T3 Code.
 
-![Compact chat bar with quota and context indicators](docs/screenshots/compact.png)
+![Compact bar showing remaining quotas and context](docs/screenshots/compact.png)
 
-| Account quotas and forecasts | Provider status |
-| --- | --- |
-| ![Quotas](docs/screenshots/quotas.png) | ![Providers](docs/screenshots/providers.png) |
-| **Token history** | **Sample agent breakdown** |
-| ![Usage history](docs/screenshots/history.png) | ![Agents](docs/screenshots/agents.png) |
+[Quotas and reset times](docs/screenshots/quotas.png) · [Usage history](docs/screenshots/history.png) · [Agent breakdown with sample data](docs/screenshots/agents.png) · [Provider status](docs/screenshots/providers.png)
 
-## Installation
+## Brief Planned Updates
 
-### Option 1 — GitHub (recommended)
+More prebuilt downloads for new T3 Code versions and clearer guidance when a matching build is unavailable.
 
-1. Open **Settings → Extensions → Browse** in T3 Code.
-2. Paste `https://github.com/cl4uneck/t3-usage-plugin`.
-3. Review the [permissions](#permissions) and confirm installation.
+## License (Apache-2.0)
 
-Use **Check for updates** in T3 Code to update a GitHub installation.
-
-### Option 2 — ZIP archive
-
-1. Download `t3-usage-monitor-vX.Y.Z.zip` and `SHA256SUMS` from the same [release](https://github.com/cl4uneck/t3-usage-plugin/releases).
-2. In the download folder, run the command for your platform, replacing the example version as needed. Compare the SHA-256 hash with the entry for that ZIP in `SHA256SUMS`. Stop if they differ.
-3. Open **Settings → Extensions → Browse** and import the verified ZIP. Repeat with a newer archive to update.
-
-| Platform | Command |
-| --- | --- |
-| Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\t3-usage-monitor-v0.2.2.zip` |
-| Linux | `sha256sum t3-usage-monitor-v0.2.2.zip` |
-| macOS | `shasum -a 256 t3-usage-monitor-v0.2.2.zip` |
-
-### Roll back or disable
-
-Open **Settings → Extensions → Installed** to disable the extension. To roll back, remove the current version there and import a verified ZIP from an earlier release.
-
-## Permissions
-
-- `ui` displays the chat bar, panel and Settings card.
-- `agent` reads token usage history reported by T3 Code.
-- `t3-internals` reads provider status and account quota information. If this access or usage history is unavailable, the monitor still displays the data it can read.
-
-The extension saves preferences, quota snapshots and update results in local T3 Code storage. The optional read-only GitHub Releases check caches results for 12 hours. The extension sends no personal data, chat content or usage statistics with the request. Disable **Check for updates** in the monitor’s Settings to turn it off.
-
-## Planned Updates
-
-- Compare usage history across more accounts and customize the bar layout.
-- Explore agent and subagent usage in more detail as data becomes available.
-- Get optional alerts when quotas reset.
-- Move the monitor to a separate window when T3 Code supports it.
-
-## License
-
-[Apache-2.0](LICENSE)
+T3 Usage Monitor is available under the [Apache License, Version 2.0](LICENSE).

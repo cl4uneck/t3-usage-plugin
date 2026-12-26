@@ -3,6 +3,6 @@ build/
 .env*
 *.log
 *.zip
-!artifacts/t3-usage-monitor.zip
+!artifacts/t3-usage-monitor-module.zip
 .DS_Store
 test-results/

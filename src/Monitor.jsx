@@ -10,7 +10,8 @@ import {Providers} from './Providers.jsx'
 import {History} from './History.jsx'
 import {Agents} from './Agents.jsx'
 import {ProviderIcon} from './ProviderIcon.jsx'
-import {Settings,Visibility,DEFAULT_PREFS} from './Settings.jsx'
+import {Settings,Visibility} from './Settings.jsx'
+import {DEFAULT_PREFS} from './host'
 import {TabBoundary} from './TabBoundary.jsx'
 
 const tabs=[['quotas',Layers],['usage',ChartNoAxesColumn],['agents',Users],['providers',Orbit]]
@@ -92,7 +93,7 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
   return {handlers,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
 }
 
-function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}) {
+function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}) {
   const t=tr(lang)
   const overflow=items.length-maxVisible
   function tooltip(item) {
@@ -111,19 +112,19 @@ function Bar({rows,items,maxVisible,now,lang,isUsed,context,tokenTitle,compact,d
     {!items.length&&<button className="tm-chip" onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><Activity size={14}/>{t.tabs.quotas}</button>}
     {overflow>0&&<button className="tm-more" aria-label={t.tabs.providers+' +'+overflow} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>+{overflow}</button>}
     {context!==null&&<span className="tm-context" title={tokenTitle}>{t.context} {pct(context)}</span>}
-    {updateInfo&&<div className="tm-update">
-      <button className="tm-update-btn" title={t.updateAvailable+': v'+updateInfo.version+' — '+t.openT3Settings}
-        onClick={e=>{e.stopPropagation();onOpenSettings()}}>↑ v{updateInfo.version}</button>
-      <button className="tm-update-dismiss" aria-label={t.dismiss} title={t.dismiss}
-        onClick={e=>{e.stopPropagation();onDismissUpdate(updateInfo.version)}}>×</button>
-    </div>}
+    {updates.map(({id,label,title,dismiss})=><div className="tm-update" key={id}>
+      <button className="tm-update-btn" title={title+' — '+t.settings}
+        onClick={e=>{e.stopPropagation();if(!dragMode)show(true)}}>{label}</button>
+      <button className="tm-update-dismiss" aria-label={t.dismiss+' '+label} title={t.dismiss}
+        onClick={e=>{e.stopPropagation();dismiss()}}>×</button>
+    </div>)}
     <button ref={openBtnRef} aria-label={t.open} title={t.open} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><ChevronDown size={16}/></button>
   </div>
 }
 
 export function Monitor({data,now,HistoryView=History,example=false,initialOpen=false,range,setRange,used,setUsed,
-  prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,onOpenSettings=noop,
-  onDismissUpdate=noop,currentVersion='0.2.2',capabilities=null}) {
+  prefs=DEFAULT_PREFS,setPrefs=noop,lang='en',theme='dark',updateInfo=null,t3UpdateInfo=null,
+  inHost=false,environmentId,useUsageView,currentVersion='0.3.0',capabilities=null}) {
   const [open,expand]=useState(initialOpen)
   const [settings,configure]=useState(false)
   const [dragMode,drag]=useState(false)
@@ -134,7 +135,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
   const collapseButton=useRef(null),settingsBtnRef=useRef(null),dragBtnRef=useRef(null),doneBtnRef=useRef(null)
   const mergedPrefs={...DEFAULT_PREFS,...prefs}
   const isUsed=used??mergedPrefs.showUsed
-  const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&typeof host!=='undefined')
+  const {handlers,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&inHost)
   const t=tr(lang)
   const local=(ru,en,zh)=>lang==='ru'?ru:lang==='zh'?zh:en
   const rows=useQuotas(data,now)
@@ -164,13 +165,18 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
     configure(false)
     expand(false)
   }
-  const show=()=>{
+  const updates=[]
+  if(updateInfo) updates.push({id:'monitor',label:'↑ v'+updateInfo.version,title:t.updateAvailable+' · v'+updateInfo.version,
+    dismiss:()=>setPrefs({dismissedUpdate:updateInfo.version})})
+  if(t3UpdateInfo) updates.push({id:'t3',label:'T3 v'+t3UpdateInfo.running,title:t.t3Updated+' · v'+t3UpdateInfo.running,
+    dismiss:()=>setPrefs({dismissedT3Update:t3UpdateInfo.running})})
+  const show=(openSettings=false)=>{
     const focused=document.activeElement
     lastTriggerRef.current=focused?.closest('.tm-pill')&&shell.current.contains(focused)?focused:null
     choose('all')
     setAccount('all')
     setTab(0)
-    configure(false)
+    configure(openSettings===true)
     drag(false)
     expand(true)
   }
@@ -224,7 +230,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
     </div>}
     {/* Keep the original trigger mounted while the panel is open. */}
     <Bar items={providerBarItems(rows,mergedPrefs.hiddenDrivers,isUsed,lang)}
-      {...{rows,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updateInfo,onOpenSettings,onDismissUpdate}}/>
+      {...{rows,maxVisible,now,lang,isUsed,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}}/>
     {!compact&&<div className="tm-panel" role="region" aria-label={local('Монитор T3','T3 Monitor','T3 监视器')}>
       <div className="tm-top"><div className="tm-logo"><Activity size={21} strokeWidth={2.4}/></div>
         <h2>{settings?t.settings:'Usage Monitor'}</h2><span className="tm-tag">{example?t.demo:t.t3}</span>
@@ -232,7 +238,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
         <button ref={collapseButton} aria-label={t.collapse} title={t.collapse} onClick={()=>close()}><Minus size={18}/></button>
       </div>
       {settings?<Settings drivers={[...new Set([...enabled,...(data.tracked??[]).map(r=>r.driver),...mergedPrefs.hiddenDrivers].map(canonicalDriver))]}
-        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,onOpenSettings,dragBtnRef}} onDrag={()=>drag(true)}/>:<>
+        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,updates,dragBtnRef}} builtForT3Version={capabilities?.builtForT3Version} onDrag={()=>drag(true)}/>:<>
         <nav>{tabs.map(([name,Icon],i)=><button key={name} aria-pressed={tab===i} onClick={()=>setTab(i)}><Icon size={15}/>{t.tabs[name]}</button>)}</nav>
         <main>
           {tab<2&&<div className="tm-tools">
@@ -250,7 +256,7 @@ export function Monitor({data,now,HistoryView=History,example=false,initialOpen=
           {tab===0&&!!enabled.length&&<Visibility drivers={[...new Set(enabled.map(canonicalDriver))]} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
           <TabBoundary key={tab} name={t.tabs[tabs[tab][0]]} lang={lang}>
             {tab===0&&<Overview rows={selected} allHidden={rows.length>0&&available.length===0} now={now} used={isUsed} lang={lang}/>}
-            {tab===1&&<HistoryView history={data.history} driver={active} range={range} lang={lang} hiddenDrivers={mergedPrefs.hiddenDrivers}/>}
+            {tab===1&&<HistoryView history={data.history} {...{environmentId,useUsageView}} driver={active} range={range} lang={lang} hiddenDrivers={mergedPrefs.hiddenDrivers}/>}
             {tab===2&&<Agents agents={data.agents} childrenCount={data.childrenCount} lang={lang}/>}
             {tab===3&&<Providers rows={visibleTracked} allHidden={tracked.length>0&&visibleTracked.length===0} now={now} lang={lang}/>}
           </TabBoundary>

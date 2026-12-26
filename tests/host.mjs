@@ -1,29 +1,45 @@
 ﻿import assert from 'node:assert/strict'
 import {buildSync} from 'esbuild'
 
+const fixture=buildSync({stdin:{contents:`
+  import React from 'react'
+  import {createRoot} from 'react-dom/client'
+  import {flushSync} from 'react-dom'
+  import {UsageMonitorOverlay} from './dist/usage-monitor.mjs'
+  window.ctrl={React,createRoot,flushSync,UsageMonitorOverlay}
+`,resolveDir:process.cwd()},bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
+
 export async function mountHost(page, options={}) {
-  await page.goto('about:blank')
-  await page.addScriptTag({content:buildSync({stdin:{contents:"import React from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';window.ctrl={React,createRoot,flushSync}",resolveDir:process.cwd()},bundle:true,write:false}).outputFiles[0].text})
+  // A routed, secure origin gives the fixture real localStorage without a server.
+  const origin='https://monitor.test/'
+  await page.route(origin,route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ru"><body></body></html>'}),{times:1})
+  await page.goto(origin)
+  await page.addStyleTag({path:'dist/usage-monitor.css'})
+  await page.addScriptTag({content:fixture})
   await page.evaluate(options=>{
-    const {React,createRoot,flushSync}=window.ctrl
+    const {React,createRoot,flushSync,UsageMonitorOverlay}=window.ctrl
     const container=document.body.appendChild(document.createElement('div'))
-    let root,Component,providers=[],writes=0,reads=0,history=0,subscriptions=0,openSettingsCalls=0,fetchCalls=0
+    let root,providers=[],providersByEnvironment,writes=0,reads=0,history=0,subscriptions=0,fetchCalls=0
     let releaseStatus=options.releaseStatus??200,releasePayload=options.releasePayload??[]
-    let registeredSettings,settingsRoot,openSettingsCardOpened=false
-    let context={usedPercentage:16.3,usedTokens:163000,maxTokens:1000000}
-    const disposers=[]
-    window.mountSettings=()=>{const node=document.body.appendChild(document.createElement('div'));node.id='settings-card';settingsRoot=createRoot(node);flushSync(()=>settingsRoot.render(React.createElement(registeredSettings)))}
-    window.unmountSettings=()=>{flushSync(()=>settingsRoot.unmount());document.getElementById('settings-card').remove()}
-    window.setContext=value=>{context=value;render()}
-    window.disposeHost=()=>{for(const dispose of disposers.splice(0)) dispose()}
-    const intervals=new Set(),store=new Map(Object.entries(options.initialStore??{})),listeners=new Map()
+    let contextWindow={usedPercentage:16.3,usedTokens:163000,maxTokens:1000000}
+    window.setContext=value=>{contextWindow=value;render()}
+    const intervals=new Set(),prefix='t3-usage-monitor:'
+    localStorage.clear()
+    for(const [key,value] of Object.entries(options.initialStore??{})) localStorage.setItem(prefix+key,JSON.stringify(value))
+    const {getItem,setItem}=Storage.prototype
+    Storage.prototype.getItem=function(key){reads++;return getItem.call(this,key)}
+    Storage.prototype.setItem=function(key,value){writes++;return setItem.call(this,key,value)}
+    window.readStored=(key,fallback=null)=>JSON.parse(getItem.call(localStorage,prefix+key)??'null')??fallback
+    window.writeStored=(key,value)=>{
+      const newValue=JSON.stringify(value)
+      setItem.call(localStorage,prefix+key,newValue)
+      window.dispatchEvent(new StorageEvent('storage',{storageArea:localStorage,key:prefix+key,newValue}))
+    }
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text}}})
     if(options.fastTimeout) {const original=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>original(fn,ms===15000?250:ms,...args)}
     const start=window.setInterval.bind(window),stop=window.clearInterval.bind(window)
     window.setInterval=(fn,ms,...args)=>{const id=start(fn,ms,...args);intervals.add(id);return id}
     window.clearInterval=id=>{intervals.delete(id);stop(id)}
-    window.currentLang='ru'
-    window.disableInternals=!!options.disableInternals
-    window.disableAgentUsage=!!options.disableAgentUsage
     window.setMockReleases=(status,payload)=>{releaseStatus=status;releasePayload=payload}
     window.fetch=async(_url,init)=>{
       fetchCalls++
@@ -35,64 +51,49 @@ export async function mountHost(page, options={}) {
       if(releaseStatus==='error') throw new Error('synthetic fetch failure')
       return {ok:releaseStatus>=200&&releaseStatus<300,status:releaseStatus,json:async()=>structuredClone(releasePayload)}
     }
-    window.metrics=()=>({writes,reads,history,subscriptions,timers:intervals.size,openSettingsCalls,fetchCalls,
-      settingsRegistered:!!registeredSettings,openSettingsCardOpened,disposers:disposers.length})
-    const subscribe=(key,callback)=>{
-      if(!listeners.has(key)) listeners.set(key,new Set())
-      listeners.get(key).add(callback)
-      return ()=>listeners.get(key)?.delete(callback)
-    }
-    const storage={
-      use:(key,fallback)=>React.useSyncExternalStore(callback=>subscribe(key,callback),()=>store.has(key)?store.get(key):fallback),
-      set:(key,value)=>{writes++;store.set(key,structuredClone(value));for(const fn of listeners.get(key)??[]) fn()},
-      get:(key,fallback)=>store.has(key)?store.get(key):fallback,
-      subscribe
-    }
-    const agent={useUsage:()=>{
+    window.metrics=()=>({writes,reads,history,subscriptions,timers:intervals.size,fetchCalls})
+    function useUsageView(input) {
       history++
+      window.usageInput=input
       if(window.failUsage) throw new Error('synthetic history fault')
-      React.useEffect(()=>{subscriptions++;return ()=>{subscriptions--}},[])
-      return window.mockUsage??{status:'unavailable'}
-    }}
-    const t3={atoms:{environments:{providersByEnvironmentAtom:{}}},useAtom:()=>{reads++;return new Map([['test',providers]])}}
-    window.host={React,manifest:{id:'t3-usage-monitor',version:'0.2.1',apiVersion:8},storage,
-      settings:Component=>{registeredSettings=Component},
-      onDispose:fn=>{disposers.push(fn)},
-      openSettings:()=>{openSettingsCalls++;openSettingsCardOpened=!!registeredSettings},lang:()=>window.currentLang,
-      get agent(){return window.disableAgentUsage?undefined:agent},
-      get t3(){return window.disableInternals?undefined:t3},
-      register:(slot,value)=>{
-        if(slot!=='chat.overlay') throw Error(slot)
-        Component=value
-        window.mount=()=>{root=createRoot(container);render()}
-        window.refresh=(enabled,usedPercent=31,stale=usedPercent===31,checkedAt=Date.now()-(stale?60000:30000),resetsAt)=>{
-          providers=[{instanceId:'A',driver:'codex',displayName:'Fixture',enabled,
-            usageLimits:enabled?{checkedAt:new Date(checkedAt).toISOString(),windows:[{id:'5h',kind:'session',usedPercent,resetsAt}]}:null}]
-          render()
-        }
-        window.setProviders=value=>{providers=value;render()}
-        window.burst=()=>{
-          const before=metrics(),times=[]
-          for(let i=0;i<500;i++) {const t=performance.now();render(i);times.push(performance.now()-t)}
-          return {before,after:metrics(),p95:times.sort((a,b)=>a-b)[474]}
-        }
-        window.hideChat=()=>render(0,true)
-        window.teardown=()=>{flushSync(()=>root.unmount());root=null}
-        root=createRoot(container)
-        window.refresh(true,31,false)
-      }}
+      React.useEffect(()=>{subscriptions++;return ()=>{subscriptions--}},[input])
+      return window.mockUsage??{environments:[],isPending:false}
+    }
+    window.mount=()=>{root=createRoot(container);render()}
+    window.refresh=(enabled,usedPercent=31,stale=usedPercent===31,checkedAt=Date.now()-(stale?60000:30000),resetsAt)=>{
+      window.setProviders([{instanceId:'A',driver:'codex',displayName:'Fixture',enabled,
+        usageLimits:enabled?{checkedAt:new Date(checkedAt).toISOString(),windows:[{id:'5h',kind:'session',usedPercent,resetsAt}]}:null}])
+    }
+    window.setProviders=value=>{
+      providers=value
+      providersByEnvironment=options.disableInternals?null:new Map([['test',providers]])
+      if(providersByEnvironment) {
+        const get=providersByEnvironment.get.bind(providersByEnvironment)
+        providersByEnvironment.get=key=>{reads++;return get(key)}
+      }
+      render()
+    }
+    window.burst=()=>{
+      const before=metrics(),times=[]
+      for(let i=0;i<500;i++) {const t=performance.now();render(i);times.push(performance.now()-t)}
+      return {before,after:metrics(),p95:times.sort((a,b)=>a-b)[474]}
+    }
+    window.hideChat=()=>render(0,true)
+    window.teardown=()=>{flushSync(()=>root.unmount());root=null}
     function render(i=0,embedded=false) {
-      flushSync(()=>root.render(React.createElement(Component,{
-        environmentId:'test',providerInstanceId:'A',providers,model:'fixture-model',embedded,
-        working:i%2===0,runStatus:String(i),context
+      flushSync(()=>root.render(React.createElement(UsageMonitorOverlay,{
+        environmentId:'test',providerInstanceId:'A',providersByEnvironment,providers:providersByEnvironment?null:providers,
+        model:'fixture-model',embedded,useUsageView:options.disableAgentUsage?null:useUsageView,
+        builtForT3Version:options.builtForT3Version,runningT3Version:options.runningT3Version,
+        working:i%2===0,runStatus:String(i),contextWindow:contextWindow&&{...contextWindow}
       })))
     }
+    root=createRoot(container)
+    window.refresh(true,31,false)
   },options)
-  await page.addStyleTag({path:'build/extension/dist/styles.css'})
-  await page.addScriptTag({path:'build/extension/dist/web.js'})
   await page.locator('.tm-pill').waitFor()
   await page.waitForFunction(()=>metrics().fetchCalls>0)
-  if(options.releaseStatus!=='pending') await page.waitForFunction(()=>host.storage.get('update-check-v1',null)!==null)
+  if(options.releaseStatus!=='pending') await page.waitForFunction(()=>readStored('update-check-v1',null)!==null)
   assert.match(await page.locator('.tm-context').innerText(),/Context/)
   await page.locator('.tm-context').click()
   assert.equal(await page.locator('.tm-panel').count(),1)
@@ -100,7 +101,7 @@ export async function mountHost(page, options={}) {
   assert.equal(await page.locator('.tm-panel footer i').isVisible(),true)
   await page.getByRole('button',{name:'Settings',exact:true}).click()
   await page.getByLabel('Language').selectOption('ru')
-  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').lang),'ru')
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').lang),'ru')
   await page.getByRole('button',{name:'\u0417\u0430\u043a\u0440\u044b\u0442\u044c',exact:true}).click()
   assert.equal(await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).count(),1)
   await page.getByRole('button',{name:'\u0421\u0432\u0435\u0440\u043d\u0443\u0442\u044c',exact:true}).click()
@@ -126,14 +127,13 @@ export async function checkLifecycle(page) {
   assert.match(await pill.innerText(),/Контекст/)
   assert.equal((await pill.innerText()).match(/Контекст/g)?.length,1)
   await checkBurst(page,'compact')
-  assert.equal((await page.evaluate(()=>metrics())).settingsRegistered,true)
-  await page.evaluate(()=>host.storage.set('update-check-v1',{status:'ok',checkedAt:Date.now(),
-    latest:{version:'0.3.0',tag:'v0.3.0',prerelease:true,checkedAt:Date.now()}}))
+  await page.evaluate(()=>writeStored('update-check-v1',{status:'ok',checkedAt:Date.now(),
+    latest:{version:'0.3.1',tag:'v0.3.1',prerelease:true,checkedAt:Date.now()}}))
   await pill.locator('.tm-update-btn').click()
-  const opened=await page.evaluate(()=>metrics())
-  assert.equal(opened.openSettingsCalls,1)
-  assert.equal(opened.openSettingsCardOpened,true)
-  await click('\u0421\u043a\u0440\u044b\u0442\u044c')
+  await page.locator('.tm-settings').waitFor()
+  assert.match(await page.locator('.tm-updates').innerText(),/v0\.3\.1/)
+  await click('Скрыть')
+  await click('Свернуть')
   assert.equal(await page.locator('.tm-panel').count(),0)
   await pill.click({position:{x:2,y:2}})
   await checkBurst(page,'quotas')
@@ -151,7 +151,15 @@ export async function checkLifecycle(page) {
   for(let i=0;i<3;i++) {
     await click('Расход')
     await page.waitForFunction(()=>metrics().subscriptions===1)
-    if(i===0) await checkBurst(page,'history')
+    if(i===0) {
+      await checkBurst(page,'history')
+      const input=await page.evaluate(()=>window.usageInput)
+      assert.equal(input.resolution,'hour')
+      assert.equal(Date.parse(input.untilTime)-Date.parse(input.sinceTime),86400000)
+      await click('7 д')
+      assert.equal(await page.evaluate(()=>window.usageInput.resolution),'day')
+      await click('24 ч')
+    }
     await click('Квоты')
     await page.waitForFunction(()=>metrics().subscriptions===0)
   }
@@ -194,17 +202,17 @@ export async function checkLifecycle(page) {
     assert.equal(await page.locator('.t3-monitor').evaluate((el,size)=>el.classList.contains('tm-size-'+size),size),true)
   }
   await page.getByLabel('Прозрачность').fill('75')
-  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').opacity),75)
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').opacity),75)
   const provider=page.getByRole('group',{name:'Видимые провайдеры'}).getByRole('checkbox').first()
   await provider.uncheck()
-  assert.deepEqual(await page.evaluate(()=>host.storage.get('prefs-v2').hiddenDrivers),['codex'])
+  assert.deepEqual(await page.evaluate(()=>readStored('prefs-v2').hiddenDrivers),['codex'])
   await click('Свернуть')
   assert.doesNotMatch(await pill.innerText(),/Fixture|Codex|69%/i)
   await click('Открыть монитор')
   await click('Настройки')
   await provider.check()
   await page.getByLabel('\u0418\u043d\u0442\u0435\u0440\u0432\u0430\u043b \u043e\u043f\u0440\u043e\u0441\u0430').selectOption('120000')
-  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').pollIntervalMs),120000)
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').pollIntervalMs),120000)
   await page.keyboard.press('Escape')
   await page.locator('.tm-tools').waitFor()
   await checkFocus()
@@ -226,9 +234,9 @@ export async function checkLifecycle(page) {
   await click('Готово')
   await page.locator('.tm-settings').waitFor()
   await checkFocus()
-  assert.ok(await page.evaluate(()=>host.storage.get('prefs-v2').position))
+  assert.ok(await page.evaluate(()=>readStored('prefs-v2').position))
   await click('Сбросить позицию')
-  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').position),null)
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').position),null)
   await click('Закрыть')
   await click('Квоты')
   await page.evaluate(()=>window.refresh(false))
@@ -263,15 +271,14 @@ export async function checkLifecycle(page) {
     await page.evaluate(()=>window.teardown())
     assert.deepEqual(await page.evaluate(()=>({timers:metrics().timers,subscriptions:metrics().subscriptions})),{timers:0,subscriptions:0})
   }
-  await mountHost(page,{releaseStatus:'pending',releasePayload:[{tag_name:'v0.3.0'}]})
-  assert.ok((await page.evaluate(()=>metrics())).disposers>0)
+  await mountHost(page,{releaseStatus:'pending',releasePayload:[{tag_name:'v0.3.1'}]})
   await page.evaluate(()=>{window.teardown();window.mount()})
   assert.equal((await page.evaluate(()=>metrics())).fetchCalls,1)
   assert.equal(await page.evaluate(()=>window.pendingSignal?.aborted),false)
-  await page.evaluate(()=>{window.teardown();window.disposeHost();window.finishFetch()})
+  await page.evaluate(()=>{window.teardown();window.finishFetch()})
   assert.equal(await page.evaluate(()=>window.pendingSignal?.aborted),true)
   await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)))
-  assert.equal(await page.evaluate(()=>host.storage.get('update-check-v1',null)),null)
+  assert.equal(await page.evaluate(()=>readStored('update-check-v1',null)),null)
   assert.deepEqual(await page.evaluate(()=>({timers:metrics().timers,subscriptions:metrics().subscriptions})),{timers:0,subscriptions:0})
 }
 
@@ -281,6 +288,28 @@ export async function checkHostResilience(page) {
   assert.equal(await page.locator('.tm-panel').count(),1)
   assert.equal(await page.locator('.tm-list section').count(),1)
   await page.getByRole('button',{name:'Расход',exact:true}).click()
+  assert.match(await page.locator('.tm-panel main').innerText(),/недоступен/)
+  assert.equal(await page.evaluate(()=>metrics().history),0)
+  await page.evaluate(()=>{
+    document.documentElement.dataset.themeId='custom'
+    document.documentElement.style.setProperty('--popover','#123456')
+    document.documentElement.style.setProperty('--foreground','#f0f0f0')
+    document.documentElement.classList.add('light')
+  })
+  await page.locator('.t3-monitor.tm-light').waitFor()
+  assert.deepEqual(await page.locator('.tm-panel').evaluate(el=>{
+    const style=getComputedStyle(el)
+    return [style.backgroundColor,style.color]
+  }),['rgb(18, 52, 86)','rgb(240, 240, 240)'])
+  await page.evaluate(()=>{
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage',{key:null,storageArea:localStorage}))
+  })
+  await page.getByRole('button',{name:'Settings',exact:true}).click()
+  await page.evaluate(()=>{Storage.prototype.setItem=()=>{throw new DOMException('Full','QuotaExceededError')}})
+  await page.getByLabel('Language').selectOption('zh')
+  assert.equal(await page.locator('.tm-shell').getAttribute('lang'),'zh')
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2')),null)
   await page.evaluate(()=>window.teardown())
   assert.deepEqual(await page.evaluate(()=>({timers:metrics().timers,subscriptions:metrics().subscriptions})),{timers:0,subscriptions:0})
 }
@@ -289,26 +318,51 @@ export async function checkUpdates(page) {
   await mountHost(page,{releaseStatus:'pending'})
   const newer=await page.evaluate(()=>{
     const checkedAt=Date.now()+1000
-    const success={status:'ok',checkedAt,latest:{version:'0.3.0',tag:'v0.3.0',prerelease:true,checkedAt}}
-    host.storage.set('update-check-v1',success)
+    const success={status:'ok',checkedAt,latest:{version:'0.3.1',tag:'v0.3.1',prerelease:true,checkedAt}}
+    writeStored('update-check-v1',success)
     window.failFetch()
     return success
   })
   await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)))
-  assert.deepEqual(await page.evaluate(()=>host.storage.get('update-check-v1')),newer)
+  assert.deepEqual(await page.evaluate(()=>readStored('update-check-v1')),newer)
   await page.evaluate(()=>window.teardown())
-  await mountHost(page,{releasePayload:[{tag_name:'v0.3.0',prerelease:true,draft:false}]})
-  const badge=page.getByRole('button',{name:/↑\s*v0\.3\.0/})
+  await mountHost(page,{releasePayload:[{tag_name:'v0.3.1',prerelease:true,draft:false}]})
+  const badge=page.getByRole('button',{name:'↑ v0.3.1',exact:true})
   await badge.waitFor()
   await badge.click()
-  assert.equal((await page.evaluate(()=>metrics())).openSettingsCalls,1)
+  await page.locator('.tm-settings').waitFor()
   await page.getByRole('button',{name:'Скрыть',exact:true}).click()
+  await page.getByRole('button',{name:'Свернуть',exact:true}).click()
   assert.equal(await badge.count(),0)
-  assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').dismissedUpdate),'0.3.0')
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').dismissedUpdate),'0.3.1')
+  await page.evaluate(()=>window.teardown())
+  await mountHost(page,{releasePayload:[{tag_name:'v0.3.1'}],builtForT3Version:'0.1.18',runningT3Version:'0.1.19'})
+  const t3Badge=page.getByRole('button',{name:'T3 v0.1.19',exact:true})
+  await badge.waitFor()
+  await t3Badge.click()
+  const section=page.locator('.tm-updates')
+  assert.match(await section.innerText(),/v0\.3\.0/)
+  assert.match(await section.innerText(),/v0\.1\.18/)
+  assert.match(await section.innerText(),/View → Restore Bundled Frontend/)
+  assert.equal(await section.locator('a').getAttribute('href'),'https://github.com/cl4uneck/t3-usage-plugin/releases')
+  const expected=await page.evaluate(()=>/^Win/i.test(navigator.platform)?'PowerShell':'Bash')
+  assert.equal(await section.locator('button[aria-pressed="true"]').innerText(),expected)
+  const base='https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/'
+  for(const [shell,command] of [['PowerShell','irm '+base+'install.ps1 | iex'],['Bash','curl -fsSL '+base+'install.sh | bash']]) {
+    await section.getByRole('button',{name:shell}).click()
+    await section.getByRole('button',{name:'Скопировать команду обновления'}).click()
+    await section.getByText('Скопировано',{exact:true}).waitFor()
+    assert.equal(await page.evaluate(()=>window.copied),command)
+  }
+  await section.locator('div').filter({hasText:'v0.1.19'}).getByRole('button',{name:'Скрыть'}).click()
+  await page.getByRole('button',{name:'Свернуть'}).click()
+  assert.equal(await t3Badge.count(),0)
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').dismissedT3Update),'0.1.19')
+  await badge.waitFor()
   await page.evaluate(()=>window.teardown())
   for(const status of [429,'error']) {
     await mountHost(page,{releaseStatus:status})
-    assert.equal(await page.getByText(/↑\s*v0\.3\.0/).count(),0)
+    assert.equal(await page.getByText(/↑\s*v0\.3\.1/).count(),0)
     assert.equal((await page.evaluate(()=>metrics())).fetchCalls,1)
     await page.evaluate(()=>window.teardown())
   }
@@ -316,10 +370,10 @@ export async function checkUpdates(page) {
 
 export async function checkPartialCosts(page) {
   await mountHost(page)
-  await page.evaluate(()=>{window.mockUsage={summary:{buckets:[
-    {day:'2026-12-01',provider:'codex',model:'fixture',uncachedInput:1000,costUsd:693.34,unpricedRecords:1},
+  await page.evaluate(()=>{window.mockUsage={environments:[{environmentId:'test',isConnected:true,canReadDiagnostics:true,summary:{buckets:[
+    {day:'2026-12-01',provider:'codex',model:'fixture',totals:{uncachedInputTokens:1000},costUsd:693.34,unpricedRecords:1},
     {day:'2026-12-02',provider:'codex',model:'fixture',uncachedInput:50,costUsd:null}
-  ]}}})
+  ]}},{environmentId:'other',summary:{buckets:[{output:123456,costUsd:100}]}}]}})
   await page.locator('.tm-pill').click()
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
   assert.match(await page.locator('.tm-metrics').innerText(),/~\$693\.34/)
@@ -337,13 +391,13 @@ export async function checkPartialCosts(page) {
   }))
   assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/1,000.*\$693\.34|1\s000.*\$693\.34/)
   await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
-  await page.evaluate(()=>{window.mockUsage.summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:0},{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  await page.evaluate(()=>{window.mockUsage.environments[0].summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:0},{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
   assert.match(await page.locator('.tm-metrics').innerText(),/~\$0\.00/)
   assert.match(await page.locator('.tm-model').innerText(),/~\$0\.00/)
   assert.match(await page.locator('.tm-bars div').first().getAttribute('title'),/~\$0\.00/)
   await page.getByRole('button',{name:'\u041a\u0432\u043e\u0442\u044b',exact:true}).click()
-  await page.evaluate(()=>{window.mockUsage.summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
+  await page.evaluate(()=>{window.mockUsage.environments[0].summary.buckets=[{day:'2026-12-01',provider:'codex',model:'fixture',costUsd:null}]})
   await page.getByRole('button',{name:'\u0420\u0430\u0441\u0445\u043e\u0434',exact:true}).click()
   assert.match(await page.locator('.tm-metrics').innerText(),/\u041d\u0435\u043f\u043e\u043b\u043d\u0430\u044f/)
   assert.match(await page.locator('.tm-model').innerText(),/\u2014/)
@@ -352,16 +406,17 @@ export async function checkPartialCosts(page) {
 
 export async function checkRegression(page) {
   await mountHost(page)
-  await page.evaluate(()=>window.mountSettings())
-  const card=page.locator('#settings-card')
+  await page.locator('.tm-pill').click()
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
+  const card=page.locator('.tm-settings')
   const select=card.locator('select').first()
   for(const [value,label,ui] of [['en','Language','Context'],['ru','\u042f\u0437\u044b\u043a','\u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442'],['zh','\u8bed\u8a00','\u4e0a\u4e0b\u6587'],['auto','\u042f\u0437\u044b\u043a','\u041a\u043e\u043d\u0442\u0435\u043a\u0441\u0442']]) {
     await select.selectOption(value)
-    assert.equal(await page.evaluate(()=>host.storage.get('prefs-v2').lang),value)
+    assert.equal(await page.evaluate(()=>readStored('prefs-v2').lang),value)
     assert.match(await card.innerText(),new RegExp(label))
-    assert.match(await page.locator('.tm-context').innerText(),new RegExp(ui))
+    assert.match(await page.locator('.tm-panel footer').innerText(),new RegExp(ui))
   }
-  await page.evaluate(()=>window.unmountSettings())
+  await page.getByRole('button',{name:'Свернуть',exact:true}).click()
   const pill=page.locator('.tm-pill')
   assert.ok(Math.abs((await pill.boundingBox()).y-58)<1)
   const opener=page.getByRole('button',{name:'\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043c\u043e\u043d\u0438\u0442\u043e\u0440',exact:true})
@@ -390,7 +445,7 @@ export async function checkHotfix(page) {
     header.dataset.chatHeader=''
     header.style.cssText='position:fixed;top:0;height:52px;width:100%'
     document.body.appendChild(header)
-    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),position:{x:0,y:4}})
+    writeStored('prefs-v2',{...readStored('prefs-v2'),position:{x:0,y:4}})
     window.dispatchEvent(new Event('resize'))
   })
   assert.ok((await page.locator('.tm-pill').boundingBox()).y>=58)
@@ -419,7 +474,7 @@ export async function checkHotfix(page) {
   await page.evaluate(()=>{
     window.setProviders([{instanceId:'c',driver:'claudeAgent',displayName:'Claude fixture',enabled:true}])
     window.mockUsage={summary:{buckets:[{day:'2026-12-01',provider:'claude',model:'hidden-model',uncachedInput:100,costUsd:1},{day:'2026-12-02',provider:'codex',model:'visible-model',uncachedInput:5,costUsd:0}]}}
-    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claudeAgent'],checkUpdates:false})
+    writeStored('prefs-v2',{...readStored('prefs-v2'),hiddenDrivers:['claudeAgent'],checkUpdates:false})
   })
   assert.equal(await page.evaluate(()=>window.pendingSignal.aborted),true)
   await page.getByRole('button',{name:'Расход',exact:true}).click()
@@ -428,7 +483,7 @@ export async function checkHotfix(page) {
   assert.equal(await page.locator('.tm-bars div').count(),1)
   await page.getByRole('button',{name:'Провайдеры',exact:true}).click()
   assert.doesNotMatch(await page.locator('.tm-tracked').innerText(),/Claude/)
-  await page.evaluate(()=>host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claudeAgent','codex']}))
+  await page.evaluate(()=>writeStored('prefs-v2',{...readStored('prefs-v2'),hiddenDrivers:['claudeAgent','codex']}))
   assert.match(await page.locator('.tm-tracked').innerText(),/Все провайдеры скрыты/)
   await page.getByRole('button',{name:'Настройки',exact:true}).click()
   assert.match(await page.locator('.tm-settings').innerText(),/Claude Code/)
@@ -454,7 +509,7 @@ export async function checkReviewFixes(page) {
   assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('[data-chat-header]')).height),'90px')
   await page.evaluate(()=>{
     window.setProviders([{instanceId:'c',driver:'claudeAgent',enabled:true}])
-    host.storage.set('prefs-v2',{...host.storage.get('prefs-v2'),hiddenDrivers:['claude'],checkUpdates:false})
+    writeStored('prefs-v2',{...readStored('prefs-v2'),hiddenDrivers:['claude'],checkUpdates:false})
   })
   await page.getByRole('button',{name:'\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043c\u043e\u043d\u0438\u0442\u043e\u0440',exact:true}).click()
   await page.getByRole('button',{name:'\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438',exact:true}).click()
@@ -462,12 +517,12 @@ export async function checkReviewFixes(page) {
   assert.equal(await checkbox.count(),1)
   assert.equal(await checkbox.isChecked(),false)
   await checkbox.check()
-  assert.deepEqual(await page.evaluate(()=>host.storage.get('prefs-v2').hiddenDrivers),[])
+  assert.deepEqual(await page.evaluate(()=>readStored('prefs-v2').hiddenDrivers),[])
   await page.evaluate(()=>window.teardown())
 
   await mountHost(page,{releaseStatus:'pending',fastTimeout:true})
-  await page.waitForFunction(()=>host.storage.get('update-check-v1',null)?.status==='error')
-  const timed=await page.evaluate(()=>({cache:host.storage.get('update-check-v1'),calls:metrics().fetchCalls}))
+  await page.waitForFunction(()=>readStored('update-check-v1',null)?.status==='error')
+  const timed=await page.evaluate(()=>({cache:readStored('update-check-v1'),calls:metrics().fetchCalls}))
   assert.ok(Number.isFinite(timed.cache.checkedAt))
   assert.equal(timed.cache.latest,null)
   await page.evaluate(()=>window.setContext({usedPercentage:12}))

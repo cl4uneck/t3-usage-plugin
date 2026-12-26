@@ -1,19 +1,18 @@
-import React,{memo,useMemo,useEffect,useState,useRef,useCallback} from 'react'
+import React,{memo,useMemo,useEffect,useState,useCallback} from 'react'
 import {History} from './History.jsx'
 import {track} from './tracking.js'
 import {canonicalDriver} from './model.js'
 import {normalizeLang} from './i18n.js'
-import {checkForUpdates,shouldCheckUpdates,isUpdateDismissed,compareVersions} from './updates.js'
+import {checkForUpdates,shouldCheckUpdates,isUpdateDismissed,compareVersions,compareT3Versions} from './updates.js'
+import {getStored,setStored,useStored,hasStorage} from './storage.js'
 
 const empty=[]
-const getHost=()=>typeof host!=='undefined'?host:null
-// Bind optional hooks once for the lifetime of this extension.
-const extensionHost=getHost()
-const storage=extensionHost?.storage, t3=extensionHost?.t3, agent=extensionHost?.agent
-const providersAtom=t3?.atoms?.environments?.providersByEnvironmentAtom
-const useStored=typeof storage?.use==='function'?storage.use.bind(storage):(_key,fallback)=>fallback
-const useProviders=providersAtom&&typeof t3?.useAtom==='function'?t3.useAtom.bind(t3,providersAtom):()=>null
-const useUsage=typeof agent?.useUsage==='function'?agent.useUsage.bind(agent):()=>({status:'unavailable'})
+const installBase='https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/'
+export const UPDATE_COMMANDS={
+  powershell:'irm '+installBase+'install.ps1 | iex',
+  bash:'curl -fsSL '+installBase+'install.sh | bash'
+}
+export const RELEASES_PAGE_URL='https://github.com/cl4uneck/t3-usage-plugin/releases'
 
 export const DEFAULT_PREFS={
   hiddenDrivers:[],
@@ -24,6 +23,7 @@ export const DEFAULT_PREFS={
   pollIntervalMs:30000,
   checkUpdates:true,
   dismissedUpdate:null,
+  dismissedT3Update:null,
   showUsed:false
 }
 
@@ -42,49 +42,30 @@ export function normalizePrefs(raw) {
     pollIntervalMs:clamp(r.pollIntervalMs,15000,300000,30000),
     checkUpdates:typeof r.checkUpdates==='boolean'?r.checkUpdates:true,
     dismissedUpdate:typeof r.dismissedUpdate==='string'&&r.dismissedUpdate?r.dismissedUpdate:null,
+    dismissedT3Update:typeof r.dismissedT3Update==='string'&&r.dismissedT3Update?r.dismissedT3Update:null,
     showUsed:typeof r.showUsed==='boolean'?r.showUsed:false
   }
 }
 
 export function useProfilePrefs() {
-  const [local,setLocal]=useState(DEFAULT_PREFS)
-  const stored=useStored('prefs-v2',null)
-  const legacyUsed=useStored('showUsed',local.showUsed)
-  const prefs=normalizePrefs(stored??{...local,showUsed:!!legacyUsed})
-  const prefsRef=useRef(prefs)
-  prefsRef.current=prefs
+  const stored=useStored('prefs-v2',DEFAULT_PREFS)
+  const prefs=useMemo(()=>normalizePrefs(stored),[stored])
   const setPrefs=useCallback(patch=>{
-    const cur=prefsRef.current
-    const next=normalizePrefs({...cur,...(typeof patch==='function'?patch(cur):patch)})
-    prefsRef.current=next
-    setLocal(next)
-    try {
-      if(typeof storage?.set==='function') {
-        Promise.resolve(storage.set('prefs-v2',next)).catch(()=>console.warn('T3 Usage Monitor: prefs unavailable'))
-        if(next.showUsed!==cur.showUsed) Promise.resolve(storage.set('showUsed',next.showUsed)).catch(()=>{})
-      }
-    } catch { console.warn('T3 Usage Monitor: prefs unavailable') }
+    const cur=normalizePrefs(getStored('prefs-v2',DEFAULT_PREFS))
+    setStored('prefs-v2',normalizePrefs({...cur,...(typeof patch==='function'?patch(cur):patch)}))
   },[])
   return [prefs,setPrefs]
 }
 
-export function detectCapabilities(h=getHost()) {
+export function detectCapabilities({hasProvidersMap,hasUsageView,builtForT3Version=null,runningT3Version=null}={}) {
   return {
-    hasStorage:typeof h?.storage?.use==='function'&&typeof h?.storage?.set==='function',
-    hasAgentUsage:typeof h?.agent?.useUsage==='function',
-    hasInternalsAtom:typeof h?.t3?.useAtom==='function'&&!!h?.t3?.atoms?.environments?.providersByEnvironmentAtom,
-    hasOpenSettings:typeof h?.openSettings==='function',
-    hasLang:typeof h?.lang==='function',
-    hasSecondaryWindow:false
+    mode:'custom-frontend',hasStorage:hasStorage(),hasUsageHistory:!!hasUsageView,
+    hasProvidersMap:!!hasProvidersMap,hasSecondaryWindow:false,builtForT3Version,runningT3Version
   }
 }
 
 function readLang() {
-  const attr=typeof document!=='undefined'?document.documentElement?.lang:''
-  if(attr) return normalizeLang(attr)
-  let v
-  try { const h=getHost(); if(typeof h?.lang==='function') v=h.lang() } catch { v=undefined }
-  return normalizeLang(v)
+  return normalizeLang(globalThis.document?.documentElement?.lang||globalThis.navigator?.language)
 }
 
 export function useHostLang() {
@@ -118,7 +99,7 @@ export function useHostTheme() {
     if(typeof document==='undefined'||typeof MutationObserver==='undefined') return
     const sync=()=>setTheme(readTheme())
     const mo=new MutationObserver(sync)
-    mo.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','style']})
+    mo.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','data-theme-id','style']})
     sync()
     return ()=>mo.disconnect()
   },[])
@@ -147,90 +128,160 @@ export function useClock(intervalMs=30000) {
   return now
 }
 
-export function useTracking(environmentId,fallback,now) {
-  const byEnv=useProviders()
-  const fromAtom=byEnv?.get?.(environmentId)
-  const atomOk=Array.isArray(fromAtom)
-  const previous=useStored('tracking-v1-'+environmentId,empty)
-  const providers=atomOk?fromAtom:Array.isArray(fallback)&&fallback.length===0&&Array.isArray(previous)&&previous.length>0?null:fallback
-  const sourceScope=atomOk?'atom':Array.isArray(fallback)?'chat-fallback':'unavailable'
+export function useTracking(environmentId,providersByEnvironment,fallbackProviders,now) {
+  const mapped=providersByEnvironment?.get?.(environmentId)
   const key='tracking-v1-'+environmentId
+  const previous=useStored(key,empty)
+  // A transient empty chat fallback does not mean a provider was removed.
+  const fallback=Array.isArray(fallbackProviders)&&!fallbackProviders.length&&previous?.length?null:fallbackProviders
+  const providers=Array.isArray(mapped)?mapped:fallback
+  const sourceScope=Array.isArray(mapped)?'environment':Array.isArray(fallback)?'chat-fallback':'unavailable'
   const {result,observedNow}=useMemo(()=>{
     const observedNow=Math.max(now,Date.now())
     return {result:track(previous,providers,observedNow),observedNow}
   },[previous,providers,now])
   useEffect(()=>{
-    if(environmentId&&Array.isArray(providers)&&typeof storage?.set==='function'&&JSON.stringify(previous)!==JSON.stringify(result.cache))
-      Promise.resolve().then(()=>storage.set(key,result.cache)).catch(()=>console.warn('T3 Usage Monitor: snapshot unavailable'))
+    if(environmentId&&Array.isArray(providers)&&JSON.stringify(previous)!==JSON.stringify(result.cache))
+      setStored(key,result.cache)
   },[key,previous,result,environmentId,providers])
   return {rows:result.rows,sourceScope,observedNow}
 }
 
 const updateKey='update-check-v1'
-let inflightPromise=null, activeAbort=null, activeGeneration=0, disposed=false
-let lastUpdate=null
+let active=null, consumers=0
 
-if(typeof extensionHost?.onDispose==='function') extensionHost.onDispose(()=>{
-  disposed=true
-  activeAbort?.abort()
-  inflightPromise=null
-})
+function cancelUpdate() {
+  const request=active
+  active=null
+  request?.cancel()
+}
 
 function requestUpdate(currentVersion,now) {
-  if(inflightPromise) return inflightPromise
-  if(disposed||typeof globalThis.fetch!=='function'||!shouldCheckUpdates(lastUpdate,now)) return
-  const gen=++activeGeneration
-  activeAbort=typeof AbortController==='function'?new AbortController():null
-  const controller=activeAbort
-  const signal=controller?.signal
-  let timedOut=false, timeout
-  const expiry=new Promise(resolve=>{timeout=setTimeout(()=>{timedOut=true;controller?.abort();resolve({status:'error',checkedAt:now,latest:null})},15000)})
-  const request=globalThis.fetch.bind(globalThis)
-  const fetchImpl=signal?(url,options)=>request(url,{...options,signal}):request
-  const active=()=>!disposed&&gen===activeGeneration&&(!signal?.aborted||timedOut)
-  inflightPromise=Promise.resolve().then(async()=>{
-    if(!active()) return
-    const res=await Promise.race([checkForUpdates({currentVersion,now,fetchImpl}),expiry])
-    if(!active()) return
-    // Keep a synchronous storage read and the guarded write in the same turn.
-    let stored=typeof storage?.get==='function'?storage.get(updateKey,null):null
-    if(typeof stored?.then==='function') stored=await stored
-    if(!active()) return
-    for(const current of [stored,lastUpdate]) {
-      if(current?.checkedAt<=now+5*60000&&(current?.checkedAt>res.checkedAt||
-        (current?.checkedAt===res.checkedAt&&current.status==='ok'&&res.status==='error'))) return
-    }
-    lastUpdate=res
-    if(typeof storage?.set==='function') await storage.set(updateKey,res)
-  }).catch(()=>{}).finally(()=>{
-    clearTimeout(timeout)
-    if(gen===activeGeneration) {
-      activeAbort=null
-      inflightPromise=null
-    }
+  if(active) return
+  const controller=new AbortController()
+  let timer,finish
+  const expiry=new Promise(resolve=>{
+    finish=resolve
+    timer=setTimeout(()=>{
+      controller.abort()
+      resolve({status:'error',checkedAt:now,latest:null})
+    },15000)
   })
-  return inflightPromise
+  const request={cancel(){clearTimeout(timer);controller.abort();finish(null)}}
+  active=request
+  Promise.race([checkForUpdates({currentVersion,now,signal:controller.signal}),expiry]).then(result=>{
+    if(active!==request||!result) return
+    // Read through the cache in case a newer write in another tab is still queued.
+    const stored=getStored(updateKey,null,true)
+    if(Number.isFinite(stored?.checkedAt)&&stored.checkedAt<=now+5*60000&&
+      (stored.checkedAt>result.checkedAt||
+       (stored.checkedAt===result.checkedAt&&stored.status==='ok'&&result.status==='error'))) return
+    setStored(updateKey,result)
+  }).finally(()=>{
+    clearTimeout(timer)
+    if(active===request) active=null
+  })
 }
 
 export function useUpdateCheck({enabled,currentVersion,now,dismissedUpdate}={}) {
   const cache=useStored(updateKey,null)
   useEffect(()=>{
-    if(!enabled) { activeGeneration++; activeAbort?.abort(); activeAbort=null; inflightPromise=null; return }
-    if(Number.isFinite(cache?.checkedAt)&&cache.checkedAt<=now+5*60000&&(!lastUpdate||lastUpdate.checkedAt>now+5*60000||cache.checkedAt>=lastUpdate.checkedAt)) lastUpdate=cache
-    if(shouldCheckUpdates(cache,now)) requestUpdate(currentVersion,now)
+    if(!enabled) {cancelUpdate();return}
+    consumers++
+    return ()=>{
+      consumers--
+      // Share the request across synchronous chat changes and Strict Mode remounts.
+      queueMicrotask(()=>{if(!consumers) cancelUpdate()})
+    }
+  },[enabled])
+  useEffect(()=>{
+    if(enabled&&shouldCheckUpdates(cache,now)) requestUpdate(currentVersion,now)
   },[enabled,cache,now,currentVersion])
-  return enabled&&Number.isFinite(cache?.checkedAt)&&cache.checkedAt<=now+5*60000&&cache?.latest&&!isUpdateDismissed(cache.latest,dismissedUpdate)&&compareVersions(cache.latest.version,currentVersion)===1?cache.latest:null
+  return enabled&&Number.isFinite(cache?.checkedAt)&&cache.checkedAt<=now+5*60000&&cache?.latest&&
+    !isUpdateDismissed(cache.latest,dismissedUpdate)&&compareVersions(cache.latest.version,currentVersion)===1?cache.latest:null
 }
 
-export const LiveHistory=memo(function LiveHistory({range,driver,lang,hiddenDrivers}) {
-  const history=useUsage(range)
-  return <History history={history} range={range} driver={driver} lang={lang} hiddenDrivers={hiddenDrivers}/>
+export function isT3VersionMismatch(builtForT3Version,runningT3Version) {
+  if(compareT3Versions(runningT3Version,builtForT3Version)!==1) return null
+  const clean=v=>v.trim().replace(/^v/,'')
+  return {builtFor:clean(builtForT3Version),running:clean(runningT3Version)}
+}
+
+export function buildUsageInput(range,now=Date.now()) {
+  const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
+  const format=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'})
+  const hourly=range==='24h'
+  const until=new Date(now),since=new Date(now)
+  if(hourly) since.setTime(until.getTime()-86400000)
+  else since.setDate(until.getDate()-parseInt(range,10)+1)
+  return {
+    sinceDay:format.format(since),untilDay:format.format(until),timeZone,
+    resolution:hourly?'hour':'day',
+    ...(hourly?{sinceTime:since.toISOString(),untilTime:until.toISOString()}:{}),
+    provisional:true,maxStaleMs:300000
+  }
+}
+
+// Reasoning tokens are already included in output by T3.
+function historyBucket(bucket) {
+  const {totals}=bucket
+  if(!totals) return bucket
+  return {...bucket,uncachedInput:totals.uncachedInputTokens,cacheRead:totals.cachedInputTokens,
+    cacheWrite:totals.cacheCreationTokens,output:totals.outputTokens,
+    unpriced:bucket.costSource==='unpriced'||bucket.unpriced===true}
+}
+
+// T3 may expose the same transcript directory through multiple environments.
+function bucketIdentity(summary,bucket) {
+  const {provider,sourcePath,day,hourStart,model}=bucket
+  const sources=summary.sources?.filter(s=>s.fingerprint?.provider===provider)
+  const source=sourcePath?sources?.find(s=>s.fingerprint.resolvedHomePath===sourcePath)
+    :sources?.length===1?sources[0]:null
+  const fp=source?.fingerprint
+  if(!fp) return JSON.stringify(bucket)
+  const id=fp.physicalSourceId??[fp.hostId,fp.resolvedHomePath,fp.volumeId]
+  return JSON.stringify([id,provider,day,hourStart,model])
+}
+
+export function adaptUsageView(view,environmentId) {
+  const environments=Array.isArray(view?.environments)?view.environments:[]
+  const scoped=typeof environmentId==='string'&&environmentId!==''&&environmentId!=='all'
+  const candidates=Array.isArray(view?.environments)?environments:view?[view]:[]
+  const connected=candidates.filter(e=>e.isConnected!==false)
+  const match=scoped?connected.find(e=>e.environmentId===environmentId||(!Array.isArray(view?.environments)&&e.environmentId===undefined)):null
+  if(scoped&&!match) return {status:view?.isPending?'loading':'unavailable',summary:{buckets:[]}}
+  const selected=match?[match]:connected
+  const readable=selected.filter(e=>e.canReadDiagnostics!==false)
+  const summaries=readable.map(e=>e.summary).filter(s=>Array.isArray(s?.buckets))
+  const blocked=!view||view.canReadDiagnostics===false||(selected.length>0&&!readable.length)
+  if(blocked) return {status:'unavailable',summary:{buckets:[]}}
+  const buckets=[]
+  const seen=new Set()
+  summaries.sort((a,b)=>(Date.parse(b.readAt)||0)-(Date.parse(a.readAt)||0))
+  for(const summary of summaries) {
+    for(const bucket of summary.buckets) {
+      if(summaries.length>1) {
+        const key=bucketIdentity(summary,bucket)
+        if(seen.has(key)) continue
+        seen.add(key)
+      }
+      buckets.push(historyBucket(bucket))
+    }
+  }
+  const pending=view.isPending||match?.isPending
+  const status=pending&&!buckets.length?'loading':summaries.length?'ready':'unavailable'
+  return {status,summary:{buckets}}
+}
+
+function SubscribedHistory({environmentId,useUsageView,...props}) {
+  const input=useMemo(()=>buildUsageInput(props.range),[props.range])
+  const view=useUsageView(input)
+  return <History {...props} history={adaptUsageView(view,environmentId)}/>
+}
+
+export const LiveHistory=memo(function LiveHistory({range,driver,lang,hiddenDrivers,environmentId,useUsageView}) {
+  const props={range,driver,lang,hiddenDrivers}
+  return typeof useUsageView==='function'
+    ?<SubscribedHistory {...props} environmentId={environmentId} useUsageView={useUsageView}/>
+    :<History {...props} history={adaptUsageView(null,environmentId)}/>
 })
-
-export function openExtensionSettings() {
-  try {
-    const h=getHost()
-    if(typeof h?.openSettings==='function') { h.openSettings(); return true }
-  } catch {}
-  return false
-}

@@ -1,14 +1,15 @@
-name: T3 extension checks
+name: T3 Usage Monitor checks
 on: [push, pull_request]
 permissions:
   contents: read
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 45
     outputs:
       prerelease: ${{ steps.metadata.outputs.prerelease }}
       commit: ${{ steps.metadata.outputs.commit }}
+      t3_version: ${{ steps.patches.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,27 +30,80 @@ jobs:
           GITHUB_SHA="$commit" node scripts/release.mjs notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
       - run: npm ci
       - run: npx --no-install playwright-core install --with-deps chromium
+      - name: Check installers
+        run: |
+          node --check install.mjs
+          bash -n install.sh
+          pwsh -NoProfile -Command '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors); if ($errors) { $errors; exit 1 }'
       - run: python3 scripts/package.py
       - name: Reject outdated distributables
         run: |
-          git ls-files --error-unmatch -- dist/web.js dist/styles.css artifacts/demo.html artifacts/t3-usage-monitor.zip
-          git show HEAD:dist/web.js > "$RUNNER_TEMP/head-web.js"
-          git show HEAD:dist/styles.css > "$RUNNER_TEMP/head-styles.css"
-          cmp -s dist/web.js "$RUNNER_TEMP/head-web.js"
-          cmp -s dist/styles.css "$RUNNER_TEMP/head-styles.css"
-          git diff --exit-code --stat -- dist/web.js dist/styles.css artifacts/demo.html
-          git show HEAD:artifacts/t3-usage-monitor.zip > "$RUNNER_TEMP/committed.zip"
-          python3 scripts/verify_zip.py "$RUNNER_TEMP/committed.zip"
-      - name: Collect tested release files
-        if: steps.metadata.outcome == 'success' && startsWith(github.ref, 'refs/tags/v')
+          for file in dist/usage-monitor.mjs dist/usage-monitor.css artifacts/demo.html artifacts/t3-usage-monitor-module.zip; do
+            git show "HEAD:$file" > "$RUNNER_TEMP/committed"
+            cmp "$file" "$RUNNER_TEMP/committed"
+          done
+          python3 scripts/verify_zip.py
+      - name: Verify every supported T3 Code patch
+        id: patches
+        run: |
+          set -euo pipefail
+          manifest=patches/versions.json
+          # The first supported version is the release build target.
+          target=$(jq -er '.supported[0]' "$manifest")
+          jq -er '.supported[]' "$manifest" > "$RUNNER_TEMP/versions"
+          while IFS= read -r version; do
+            [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+            patch=$(jq -er --arg v "$version" '.patches[$v]' "$manifest")
+            checkout="upstream-$version"
+            if [[ $version == "$target" ]]; then checkout=upstream; fi
+            git clone --depth 1 --branch "v$version" https://github.com/pingdotgg/t3code.git "$checkout"
+            git -C "$checkout" apply --check "$GITHUB_WORKSPACE/$patch"
+          done < "$RUNNER_TEMP/versions"
+          echo "version=$target" >> "$GITHUB_OUTPUT"
+      - name: Set up Vite+
+        if: steps.metadata.outcome == 'success'
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          working-directory: upstream
+          node-version-file: package.json
+          run-install: false
+          cache: false
+      - name: Build the Custom Frontend ZIP
+        if: steps.metadata.outcome == 'success'
+        env:
+          APP_VERSION: ${{ steps.patches.outputs.version }}
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: pingdotgg/t3code
+          T3CODE_WEB_SOURCEMAP: 'false'
         run: |
           mkdir -p release/assets
+          archive="$GITHUB_WORKSPACE/release/assets/t3-usage-monitor-frontend-$GITHUB_REF_NAME-t3-$APP_VERSION.zip"
+          patch=$(jq -er --arg v "$APP_VERSION" '.patches[$v]' patches/versions.json)
+          git -C upstream apply "$GITHUB_WORKSPACE/$patch"
+          cp dist/usage-monitor.{mjs,css} upstream/apps/web/src/components/usage-monitor/
+          cd upstream
+          vp i --frozen-lockfile --filter '@t3tools/web...'
+          cd apps/web
+          vp build
+          test -s dist/index.html
+          cd dist
+          zip -qr "$archive" .
+          unzip -tq "$archive"
+          unzip -p "$archive" index.html | cmp - index.html
+      - name: Collect tested release files
+        if: steps.metadata.outcome == 'success' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APP_VERSION: ${{ steps.patches.outputs.version }}
+        run: |
           cp "$RUNNER_TEMP/notes.md" release/
-          python3 scripts/verify_zip.py artifacts/t3-usage-monitor.zip
-          cp artifacts/t3-usage-monitor.zip "release/assets/t3-usage-monitor-$GITHUB_REF_NAME.zip"
+          cp artifacts/t3-usage-monitor-module.zip "release/assets/t3-usage-monitor-module-$GITHUB_REF_NAME.zip"
           cp artifacts/demo.html docs/screenshots/{agents,compact,history,providers,quotas}.png release/assets/
           cd release/assets
-          sha256sum -- *.zip *.html *.png > SHA256SUMS
+          frontend="t3-usage-monitor-frontend-$GITHUB_REF_NAME-t3-$APP_VERSION.zip"
+          hash=$(sha256sum "$frontend" | cut -d ' ' -f1)
+          jq -e --arg hash "$hash" --arg file "$frontend" \
+            'select(.install.url | endswith("/" + $file)) | .install.sha256 = $hash' \
+            ../../t3/usage-monitor.json > usage-monitor.json
+          sha256sum -- *.zip *.html *.png usage-monitor.json > SHA256SUMS
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -71,12 +125,13 @@ jobs:
         with:
           name: checked-release
           path: release
-      - name: Create draft with GitHub release notes
+      - name: Create verified release draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PRERELEASE: ${{ needs.check.outputs.prerelease }}
           COMMIT: ${{ needs.check.outputs.commit }}
+          APP_VERSION: ${{ needs.check.outputs.t3_version }}
         run: |
           set -euo pipefail
           cd release/assets
@@ -87,6 +142,8 @@ jobs:
             jq -e --arg tag "$GITHUB_REF_NAME" 'all(.[][]; .tag_name != $tag)' > /dev/null
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --target "$COMMIT" \
             --prerelease="$PRERELEASE" --title "T3 Usage Monitor $GITHUB_REF_NAME" \
-            --generate-notes --notes "$(cat ../notes.md)" \
-            "t3-usage-monitor-$GITHUB_REF_NAME.zip" demo.html agents.png compact.png history.png providers.png quotas.png SHA256SUMS
+            --notes-file ../notes.md \
+            "t3-usage-monitor-module-$GITHUB_REF_NAME.zip" \
+            "t3-usage-monitor-frontend-$GITHUB_REF_NAME-t3-$APP_VERSION.zip" usage-monitor.json \
+            demo.html agents.png compact.png history.png providers.png quotas.png SHA256SUMS
           echo "Confirm tag and commit in Publish release: $GITHUB_REF_NAME @ $COMMIT" >> "$GITHUB_STEP_SUMMARY"

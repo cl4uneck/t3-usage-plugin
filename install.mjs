@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+import {execFileSync, spawnSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {closeSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs'
+import {homedir} from 'node:os'
+import {delimiter, dirname, join, resolve} from 'node:path'
+import {pipeline} from 'node:stream/promises'
+import {fileURLToPath} from 'node:url'
+import {parseArgs} from 'node:util'
+
+const root = dirname(fileURLToPath(import.meta.url))
+const home = homedir()
+const windows = process.platform === 'win32'
+const repo = 'cl4uneck/t3-usage-plugin'
+const upstream = 'https://github.com/pingdotgg/t3code.git'
+const marker = '.t3-usage-monitor'
+const validVersion = /^\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/
+
+function output(command, args, options = {}) {
+  try {
+    return execFileSync(command, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...options}).trim()
+  } catch { return '' }
+}
+
+function matching(dir, pattern) {
+  try { return readdirSync(dir).filter(name => pattern.test(name)).sort().map(name => join(dir, name)) }
+  catch { return [] }
+}
+
+function asarVersion(file) {
+  // Electron's archive starts with a Pickle size and a Pickle JSON directory.
+  const fd = openSync(file, 'r')
+  try {
+    function read(offset, size, limit) {
+      if (!Number.isSafeInteger(size) || size < 1 || size > limit) throw new Error('Invalid ASAR size')
+      const bytes = Buffer.alloc(size)
+      if (readSync(fd, bytes, 0, size, offset) !== size) throw new Error('Incomplete ASAR')
+      return bytes
+    }
+    const header = read(0, 16, 16)
+    const json = read(16, header.readUInt32LE(12), 32 * 1024 * 1024)
+    const entry = JSON.parse(json).files['package.json']
+    return JSON.parse(read(8 + header.readUInt32LE(4) + Number(entry.offset), entry.size, 1024 * 1024)).version
+  } finally { closeSync(fd) }
+}
+
+function appVersion(dir) {
+  const resources = join(dir, 'resources')
+  for (const file of [join(resources, 'app', 'package.json'), join(resources, 'package.json'), join(dir, 'package.json')]) {
+    try {
+      const version = JSON.parse(readFileSync(file, 'utf8')).version
+      if (validVersion.test(version)) return version
+    } catch { /* Packaged apps usually have only app.asar. */ }
+  }
+  try { return asarVersion(join(resources, 'app.asar')) } catch { return null }
+}
+
+function detectVersion() {
+  if (windows) {
+    const local = process.env.LOCALAPPDATA
+    for (const base of [local && join(local, 'Programs'), local, process.env.ProgramFiles].filter(Boolean)) {
+      for (const dir of matching(base, /^T3 Code/i)) {
+        const packaged = appVersion(dir)
+        if (validVersion.test(packaged)) return packaged
+        for (const file of matching(dir, /^T3 Code.*\.exe$/i)) {
+          const info = output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+            '$v = (Get-Item -LiteralPath $env:T3_EXE).VersionInfo; $v.ProductVersion; $v.FileVersion'],
+            {env: {...process.env, T3_EXE: file}})
+          const version = info.match(/\d+\.\d+\.\d+(?:-[\w.-]+)?/)?.[0]
+          if (version) return version
+        }
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    for (const base of ['/Applications', join(home, 'Applications')]) {
+      for (const app of matching(base, /^T3 Code.*\.app$/)) {
+        const version = output('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString',
+          join(app, 'Contents', 'Info.plist')])
+        if (validVersion.test(version)) return version
+      }
+    }
+  } else {
+    const apps = /^(?:t3[ -]?code)(?:[ .-]|$)/i
+    const linuxVersion = text => text.replace('_nightly.', '-nightly.')
+      .match(/\d+\.\d+\.\d+(?:-nightly[.-]\d+(?:\.\d+)?)?/)?.[0]
+    for (const base of ['/opt', '/usr/lib', '/usr/local/lib', join(home, '.local/opt'), join(home, 'Applications')]) {
+      for (const dir of matching(base, apps)) {
+        const version = appVersion(dir) || linuxVersion(dir)
+        if (validVersion.test(version)) return version
+      }
+    }
+    for (const base of [join(home, '.local/share'), '/usr/local/share', '/usr/share']) {
+      for (const file of matching(join(base, 'applications'), /t3[ -]?code.*\.desktop$/i)) {
+        const entry = readFileSync(file, 'utf8')
+        const version = linuxVersion(entry.match(/^(?:Exec|X-AppImage-Version)=.*$/gm)?.join(' ') || '')
+        if (version) return version
+      }
+    }
+    for (const pkg of ['t3code', 't3-code', 't3code-nightly']) {
+      const text = output('dpkg-query', ['-W', '-f=${Version}', pkg]) ||
+        output('rpm', ['-q', '--qf', '%{VERSION}', pkg]) || output('pacman', ['-Q', pkg])
+      const version = linuxVersion(text)
+      if (version) return version
+    }
+  }
+}
+
+async function get(url) {
+  const res = await fetch(url, {redirect: 'follow', signal: AbortSignal.timeout(300000)})
+  if (new URL(res.url).protocol !== 'https:') throw new Error('Refusing insecure download redirect')
+  if (!res.ok) throw new Error('Download failed (' + res.status + '): ' + url)
+  return res
+}
+
+function extractZip(zip, dist) {
+  const list = args => execFileSync(windows ? 'tar.exe' : 'unzip', [...args, zip],
+    {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024}).replace(/\r?\n$/, '').split(/\r?\n/)
+  const paths = list(windows ? ['-tf'] : ['-Z1'])
+  const modes = windows ? list(['-tvf']) : list(['-Z', '-l']).slice(2, -1)
+  if (paths.length !== modes.length) throw new Error('Inconsistent ZIP listing')
+  for (const [i, path] of paths.entries()) {
+    const unsafeMode = windows ? !/^[-d]/.test(modes[i]) : /^l/.test(modes[i])
+    if (!path || /[\\:\x00-\x1f]|^\/|(^|\/)\.\.(\/|$)/.test(path) || unsafeMode) {
+      throw new Error('Unsafe ZIP entry: ' + path)
+    }
+  }
+  mkdirSync(dist)
+  if (windows) execFileSync('tar.exe', ['-xf', zip, '-C', dist])
+  else execFileSync('unzip', ['-q', zip, '-d', dist])
+}
+
+async function prebuilt(version, stage) {
+  const releases = await (await get('https://api.github.com/repos/' + repo + '/releases')).json()
+  const release = releases.find(item => !item.draft && /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(item.tag_name) &&
+    (!item.prerelease || item.tag_name.startsWith('v0.')))
+  if (!release) return false
+  const name = 't3-usage-monitor-frontend-' + release.tag_name + '-t3-' + version + '.zip'
+  const asset = file => release.assets.find(item => item.name === file)
+  if (!asset(name)) return false
+  if (!asset('SHA256SUMS')) throw new Error('Missing SHA256SUMS for ' + name)
+  const base = 'https://github.com/' + repo + '/releases/download/' + release.tag_name + '/'
+  const sums = await (await get(base + 'SHA256SUMS')).text()
+  const rows = sums.split(/\r?\n/).filter(row => row.endsWith('  ' + name))
+  if (rows.length !== 1 || !/^[a-f0-9]{64}$/.test(rows[0].slice(0, -name.length - 2))) {
+    throw new Error('Missing or ambiguous checksum for ' + name)
+  }
+  console.log('Downloading ' + name)
+  const zip = join(stage, name)
+  const hash = createHash('sha256')
+  await pipeline((await get(base + name)).body, async function* (chunks) {
+    for await (const chunk of chunks) {
+      hash.update(chunk)
+      yield chunk
+    }
+  }, createWriteStream(zip, {flags: 'wx'}))
+  if (hash.digest('hex') !== rows[0].slice(0, 64)) throw new Error('SHA-256 mismatch for ' + name)
+  extractZip(zip, join(stage, 'dist'))
+  return true
+}
+
+function vitePlus(source) {
+  const executable = windows ? 'vp.exe' : 'vp'
+  const installed = output(windows ? 'where.exe' : 'which', [executable]).split(/\r?\n/)[0]
+  if (installed) return installed
+  const tools = join(home, '.t3-usage-monitor', 'tools')
+  const libc = process.platform === 'linux' ? (process.report.getReport().header.glibcVersionRuntime ? '-gnu' : '-musl') : ''
+  const platform = process.platform + '-' + process.arch + (windows ? '-msvc' : libc)
+  const name = '@voidzero-dev/vite-plus-cli-' + platform
+  const version = readFileSync(join(source, 'pnpm-workspace.yaml'), 'utf8')
+    .match(/^  vite-plus: ["']?(\d+\.\d+\.\d+)/m)?.[1]
+  if (!version) throw new Error('Install Vite+ (vp) to build this version of T3 Code.')
+  const prefix = join(tools, version)
+  const binary = join(prefix, 'node_modules', name, executable)
+  if (!existsSync(binary)) {
+    console.log('Installing private Vite+ ' + version)
+    const npm = windows ? [join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')] : []
+    execFileSync(windows ? process.execPath : 'npm', [...npm, 'install', '--prefix', prefix,
+      '--ignore-scripts', '--no-audit', '--no-fund', name + '@' + version], {stdio: 'inherit'})
+  }
+  return binary
+}
+
+function compareVersions(a, b) {
+  function parts(version) {
+    const [, core, pre] = /^(\d+\.\d+\.\d+)(?:-(.+))?$/.exec(version)
+    // Both nightly-YYYYMMDD.N and nightly.YYYYMMDD.N use numeric date and build identifiers.
+    return [core.split('.'), pre?.replace(/^nightly-(\d{8})\.(\d+)$/, 'nightly.$1.$2').split('.')]
+  }
+  const [left, preA] = parts(a)
+  const [right, preB] = parts(b)
+  function compare(x, y) {
+    for (let i = 0; i < Math.min(x.length, y.length); i++) {
+      const n = /^\d+$/.test(x[i]), m = /^\d+$/.test(y[i])
+      if (n !== m) return n ? -1 : 1
+      const p = n ? BigInt(x[i]) : x[i], q = m ? BigInt(y[i]) : y[i]
+      if (p !== q) return p < q ? -1 : 1
+    }
+    return x.length - y.length
+  }
+  return compare(left, right) || (preA && preB ? compare(preA, preB) : Number(!preA) - Number(!preB))
+}
+
+function sourceBuild(dir, version, stage) {
+  const cache = join(dir, 'source.git')
+  const git = (...args) => execFileSync('git', args, {stdio: 'inherit'})
+  const tag = 'v' + version
+  if (!existsSync(cache)) {
+    git('clone', '--bare', '--depth', '1', '--branch', tag, '-c', 't3usagemonitor.made=yes', upstream, cache)
+  } else {
+    if (lstatSync(cache).isSymbolicLink() ||
+        output('git', ['--git-dir', cache, 'config', '--local', '--get', 't3usagemonitor.made']) !== 'yes') {
+      throw new Error('Refusing to update an unmanaged source directory: ' + cache)
+    }
+    git('--git-dir', cache, 'fetch', '--depth', '1', upstream, 'refs/tags/' + tag + ':refs/tags/' + tag)
+  }
+  // A disposable local clone shares cached objects and respects Git's Windows symlink handling.
+  const source = join(stage, 'source')
+  git('clone', '--shared', '--branch', tag, '-c', 't3usagemonitor.made=yes',
+    '-c', 'core.longpaths=true', cache, source)
+  const {supported, patches} = JSON.parse(readFileSync(join(root, 'patches/versions.json'), 'utf8'))
+  const candidates = supported.filter(v => compareVersions(v, version) <= 0).sort((a, b) => compareVersions(b, a))
+  const chosen = candidates.find(v => spawnSync('git', ['apply', '--check', join(root, patches[v])],
+    {cwd: source, stdio: 'inherit'}).status === 0)
+  if (!chosen) throw new Error('No compatible patch for T3 Code ' + version)
+  if (chosen !== version) console.warn('Using older patch ' + chosen + ' for T3 Code ' + version + ' after a clean apply check.')
+  execFileSync('git', ['apply', join(root, patches[chosen])], {cwd: source, stdio: 'inherit'})
+  const web = join(source, 'apps/web')
+  for (const file of ['usage-monitor.mjs', 'usage-monitor.css']) {
+    copyFileSync(join(root, 'dist', file), join(web, 'src/components/usage-monitor', file))
+  }
+  const vp = vitePlus(source)
+  const env = {...process.env, APP_VERSION: version, T3CODE_DESKTOP_UPDATE_REPOSITORY: 'pingdotgg/t3code',
+    T3CODE_WEB_SOURCEMAP: 'false',
+    PATH: dirname(vp) + delimiter + process.env.PATH}
+  execFileSync(vp, ['i', '--frozen-lockfile', '--filter', '@t3tools/web...'], {cwd: source, env, stdio: 'inherit'})
+  execFileSync(vp, ['build'], {cwd: web, env, stdio: 'inherit'})
+  renameSync(join(web, 'dist'), join(stage, 'dist'))
+}
+
+function activate(dir, stage) {
+  const next = join(stage, 'dist')
+  const dist = join(dir, 'dist')
+  const backup = join(stage, 'previous')
+  if (!lstatSync(join(next, 'index.html')).isFile()) throw new Error('Missing frontend index.html')
+  writeFileSync(join(next, marker), 'T3 Usage Monitor\n', {flag: 'wx'})
+  const stat = lstatSync(dist, {throwIfNoEntry: false})
+  if (stat) {
+    const markerStat = !stat.isSymbolicLink() && stat.isDirectory() &&
+      lstatSync(join(dist, marker), {throwIfNoEntry: false})
+    if (!markerStat || markerStat.isSymbolicLink() || !markerStat.isFile()) {
+      throw new Error('Refusing to replace an unmanaged folder: ' + dist)
+    }
+    renameSync(dist, backup)
+  }
+  try { renameSync(next, dist) }
+  catch (error) {
+    if (existsSync(backup)) renameSync(backup, dist)
+    throw error
+  }
+  if (existsSync(backup)) rmSync(backup, {recursive: true})
+  const commands = windows ? [['clip.exe']] : process.platform === 'darwin' ? [['pbcopy']] :
+    [['wl-copy'], ['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']]
+  const copied = commands.some(([cmd, ...args]) => spawnSync(cmd, args, {
+    input: windows ? Buffer.from(dist, 'utf16le') : dist, stdio: ['pipe', 'ignore', 'ignore']
+  }).status === 0)
+  console.log('Custom Frontend folder' + (copied ? ' (copied)' : '') + ': ' + dist)
+  console.log('1. Open View -> Use Custom Frontend... in T3 Code and paste the folder path.')
+  console.log('2. Choose Trust and Use.')
+  console.log('3. To undo, select View -> Restore Bundled Frontend.')
+}
+
+async function main() {
+  const {values, positionals} = parseArgs({allowPositionals: true, options: {
+    dir: {type: 'string'}, version: {type: 'string'}, 't3-version': {type: 'string'},
+    'source-build': {type: 'boolean'}, help: {type: 'boolean', short: 'h'}
+  }})
+  if (values.help) return console.log('node install.mjs [--version 0.1.18] [--dir PATH] [--source-build]')
+  const dir = resolve(values.dir || process.env.T3_USAGE_MONITOR_DIR || join(home, 't3code-usage-monitor'))
+  const version = (values.version || values['t3-version'] || positionals[0] ||
+    process.env.T3_CODE_VERSION || detectVersion() || '').replace(/^v/, '')
+  if (positionals.length > 1 || !validVersion.test(version)) {
+    throw new Error('Specify your installed T3 Code version, for example --version 0.1.18 or T3_CODE_VERSION=0.1.18.')
+  }
+  console.log('Installing Usage Monitor for T3 Code ' + version)
+  mkdirSync(dir, {recursive: true})
+  const stage = mkdtempSync(join(dir, '.install-'))
+  try {
+    if (values['source-build'] || !await prebuilt(version, stage)) {
+      console.log('Building the frontend from T3 Code source.')
+      sourceBuild(dir, version, stage)
+    }
+    activate(dir, stage)
+  } finally {
+    if (existsSync(join(stage, 'previous'))) console.error('Previous frontend preserved in ' + stage)
+    else rmSync(stage, {recursive: true, force: true, maxRetries: 3})
+  }
+}
+
+await main().catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

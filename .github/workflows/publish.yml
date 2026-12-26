@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Approved tag, for example v0.2.0'
+        description: 'Approved tag, for example v0.3.0'
         required: true
         type: string
       commit:
@@ -16,7 +16,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     concurrency: release-${{ inputs.tag }}
     permissions:
       contents: write
@@ -25,7 +25,10 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - name: Verify and publish approved draft
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Verify module, frontend archives, demo and screenshots before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

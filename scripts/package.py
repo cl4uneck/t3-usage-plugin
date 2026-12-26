@@ -1,19 +1,26 @@
-"""Create the two offline artifacts from a checked build. Python 3.9+."""
-from pathlib import Path
+"""Package the checked module and its installers. Python 3.9+."""
+from shutil import copyfile, which
 import subprocess
-from shutil import which
-from shutil import copyfile
-from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_STORED
 
-root = Path(__file__).resolve().parent.parent
-# Never publish unchecked output.
-subprocess.run([which("npm.cmd") or which("npm") or "npm", "run", "check"], cwd=root, check=True)
-out = root / "artifacts"
-out.mkdir(exist_ok=True)
-copyfile(root / "build/demo.html", out / "demo.html")
-with ZipFile(out / "t3-usage-monitor.zip", "w") as archive:
-    for name in ("plugin.json", "dist/web.js", "dist/styles.css"):
-        entry = ZipInfo(name)
-        entry.compress_type = ZIP_DEFLATED
-        entry.external_attr = 0o644 << 16
-        archive.writestr(entry, (root / "build/extension" / name).read_bytes())
+from verify_zip import FILES, MODULE, ROOT, verify
+
+
+def main():
+    subprocess.run([which("npm.cmd") or which("npm") or "npm", "run", "check"],
+                   cwd=ROOT, check=True)
+    MODULE.parent.mkdir(exist_ok=True)
+    copyfile(ROOT / "build/demo.html", MODULE.parent / "demo.html")
+    # Fixed metadata and stored bytes keep the ZIP identical across OS and zlib versions.
+    with ZipFile(MODULE, "w") as archive:
+        for name in FILES:
+            entry = ZipInfo(name)
+            entry.create_system = 3
+            entry.compress_type = ZIP_STORED
+            entry.external_attr = (0o100755 if name == "install.sh" else 0o100644) << 16
+            archive.writestr(entry, (ROOT / name).read_bytes())
+    verify(MODULE)
+
+
+if __name__ == "__main__":
+    main()

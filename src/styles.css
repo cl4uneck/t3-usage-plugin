@@ -1,6 +1,6 @@
 .t3-monitor {
-  --bg:#17191e; --surface:#1e2128; --stroke:#30343d; --text:#f0f2f7; --sub:#a1a9bb;
-  --green:#61dcba; --purple:#b5a3ff; --cyan:#79bffc; --orange:#f2b56f; --danger-color:#ff828e;
+  --bg: var(--popover, #17191e); --surface: var(--card, #1e2128); --stroke: var(--border, #30343d); --text: var(--foreground, #f0f2f7); --sub: var(--muted-foreground, #a1a9bb);
+  --green:#61dcba; --purple:#b5a3ff; --cyan:#79bffc; --orange:#f2b56f; --danger-color: var(--destructive, #ff828e);
   --hover:#ffffff0b; --track:#353944; --segment:#101217; --pressed:#303540;
   color-scheme:dark; color:var(--text); font:13px/1.45 Inter, "Segoe UI", sans-serif;
   font-variant-numeric:tabular-nums; text-align:left; letter-spacing:-.012em;
@@ -21,8 +21,8 @@
 .tm-size-md {--tm-width:650px;font-size:13px}
 .tm-size-lg {--tm-width:740px;font-size:14px}
 .tm-light {
-  --bg:#ffffff;--surface:#f5f6f8;--stroke:#d9dde6;--text:#151922;--sub:#4a5365;
-  --green:#0a6b50;--purple:#5235c2;--cyan:#07599e;--orange:#964900;--danger-color:#b41d2e;
+  --bg: var(--popover, #ffffff);--surface: var(--card, #f5f6f8);--stroke: var(--border, #d9dde6);--text: var(--foreground, #151922);--sub: var(--muted-foreground, #4a5365);
+  --green:#0a6b50;--purple:#5235c2;--cyan:#07599e;--orange:#964900;--danger-color: var(--destructive, #b41d2e);
   --hover:#1519220c;--track:#dce1ea;--segment:#eef0f5;--pressed:#fff;color-scheme:light
 }
 .t3-monitor * {box-sizing:border-box}
@@ -129,6 +129,11 @@
 .tm-drag-bar:active {cursor:grabbing}
 .tm-drag-bar button:last-child {color:var(--green)}
 .tm-settings {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:14px 20px 20px}
+.tm-updates {display:grid;gap:8px;border-bottom:1px solid var(--stroke);padding-bottom:14px}
+.tm-updates>div {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tm-updates small,.tm-updates>span {color:var(--sub)}
+.tm-updates a {color:var(--purple);text-decoration:underline}
+.tm-updates code {user-select:all;white-space:pre-wrap}
 .tm-settings>div,.tm-settings label,.tm-visibility,.tm-visibility label {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tm-settings>label,.tm-settings>div:not(.tm-visibility) {justify-content:space-between}
 .tm-settings button:not(.tm-segment button),.tm-settings select {background:var(--surface);border:1px solid var(--stroke);padding:7px 10px}

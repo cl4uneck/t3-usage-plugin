@@ -1,0 +1,6 @@
+{
+  "supported": ["0.1.18"],
+  "patches": {
+    "0.1.18": "patches/0.1.18.patch"
+  }
+}

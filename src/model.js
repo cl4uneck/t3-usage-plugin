@@ -1,5 +1,5 @@
 export const minute = 60000
-export const drivers = {codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',claudeAgent:'Claude Code',claude:'Claude Code',pi:'Pi',cursor:'Cursor',muse:'Muse Code',grok:'Grok',fx:'FX',kiro:'Kiro'}
+export const drivers = {codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',claudeAgent:'Claude Code',claude:'Claude Code',pi:'Pi',cursor:'Cursor',muse:'Muse Code',grok:'Grok',fx:'FX',kiro:'Kiro',githubCopilot:'GitHub Copilot'}
 export const canonicalDriver = id => { const value=typeof id==='string'?id.trim():''; return value.toLowerCase()==='claude' || value.toLowerCase()==='claudeagent'?'claudeAgent':value.toLowerCase() }
 export const driverName = id => Object.hasOwn(drivers,id) ? drivers[id] : id
 export const clamp = n => Math.min(100, Math.max(0, n))

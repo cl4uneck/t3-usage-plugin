@@ -1,0 +1,111 @@
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index c2dc3f3c..e451a251 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -480,6 +480,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
+ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+ import { observeResize } from "~/lib/observeResize";
+ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
++import { UsageMonitorMount } from "./usage-monitor/UsageMonitorMount";
+ import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
+ import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
+ import { ChatRightPanel } from "./chat/ChatRightPanel";
+@@ -5040,6 +5041,17 @@ export default function ChatView(props: ChatViewProps) {
+       {embedded || backgroundThread || poppedOut ? null : (
+         <ThreadHandoffFollower shell={activeThreadShell} />
+       )}
++      {backgroundThread ? null : (
++        <UsageMonitorMount
++          environmentId={environmentId}
++          providerInstanceId={activeProviderInstanceId}
++          model={activeUsageModel}
++          embedded={embedded}
++          poppedOut={poppedOut}
++          contextWindow={activeContextWindow}
++          childrenCount={childSubagentShells.length}
++        />
++      )}
+       <ThreadVisitWatermark threadRef={routeThreadRef} />
+       <ExpandedImageDialogHost
+         threadKey={routeThreadKey}
+diff --git a/apps/web/src/components/usage-monitor/UsageMonitorMount.tsx b/apps/web/src/components/usage-monitor/UsageMonitorMount.tsx
+new file mode 100644
+index 00000000..bc159677
+--- /dev/null
++++ b/apps/web/src/components/usage-monitor/UsageMonitorMount.tsx
+@@ -0,0 +1,46 @@
++import { type ComponentProps, useEffect, useState } from "react";
++import { useEnvironmentProviders } from "../../state/environments";
++import { useUsage } from "../../state/usage";
++import "./usage-monitor.css";
++import { UsageMonitorOverlay } from "./usage-monitor.mjs";
++
++const builtForT3Version = import.meta.env.APP_VERSION ?? null;
++type Props = Omit<ComponentProps<typeof UsageMonitorOverlay>,
++  "providersByEnvironment" | "useUsageView" | "builtForT3Version" | "runningT3Version">;
++
++export function UsageMonitorMount(props: Props) {
++  const providersByEnvironment = useEnvironmentProviders();
++  const [runningT3Version, setVersion] = useState<string | null>(null);
++
++  useEffect(() => {
++    let active = true;
++    let receivedUpdate = false;
++    let unsubscribe: (() => void) | undefined;
++    try {
++      unsubscribe = window.desktopBridge?.onUpdateState?.((state) => {
++        receivedUpdate = true;
++        if (active) setVersion(state?.currentVersion ?? null);
++      });
++    } catch { /* Some hosts have no update subscription. */ }
++    void (async () => {
++      try {
++        const state = await window.desktopBridge?.getUpdateState?.();
++        if (active && !receivedUpdate) setVersion(state?.currentVersion ?? null);
++      } catch { /* Keep the version unknown if the bridge is unavailable. */ }
++    })();
++    return () => {
++      active = false;
++      try { unsubscribe?.(); } catch { /* The bridge can close first. */ }
++    };
++  }, []);
++
++  return (
++    <UsageMonitorOverlay
++      {...props}
++      providersByEnvironment={providersByEnvironment}
++      useUsageView={useUsage}
++      builtForT3Version={builtForT3Version}
++      runningT3Version={runningT3Version}
++    />
++  );
++}
+diff --git a/apps/web/src/components/usage-monitor/usage-monitor.d.ts b/apps/web/src/components/usage-monitor/usage-monitor.d.ts
+new file mode 100644
+index 00000000..f2ffa67f
+--- /dev/null
++++ b/apps/web/src/components/usage-monitor/usage-monitor.d.ts
+@@ -0,0 +1,23 @@
++declare module "*/usage-monitor.mjs" {
++  export interface UsageMonitorOverlayProps {
++    environmentId: string | null;
++    providerInstanceId?: string | null;
++    model?: string | null;
++    embedded?: boolean;
++    poppedOut?: boolean;
++    childrenCount?: number | null;
++    contextWindow?: {
++      usedTokens?: number | null;
++      maxTokens?: number | null;
++      usedPercentage?: number | null;
++    } | null;
++    providersByEnvironment?: ReturnType<typeof import("../../state/environments").useEnvironmentProviders>;
++    useUsageView?: typeof import("../../state/usage").useUsage;
++    builtForT3Version?: string | null;
++    runningT3Version?: string | null;
++    currentVersion?: string;
++  }
++
++  export const UsageMonitorOverlay: import("react").ComponentType<UsageMonitorOverlayProps>;
++  export default UsageMonitorOverlay;
++}

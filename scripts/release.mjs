@@ -1,9 +1,14 @@
-import {appendFileSync, readFileSync, writeFileSync} from 'node:fs'
+import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:alpha|beta|rc)\.[1-9]\d*)?$/
-const manifests = ['package.json', 'package-lock.json', 'plugin.json']
+const frontendPath = 't3/usage-monitor.json'
+const repository = 'https://github.com/cl4uneck/t3-usage-plugin'
+
+function frontendUrl(version, t3Version) {
+  return repository + '/releases/download/v' + version + '/t3-usage-monitor-frontend-v' + version + '-t3-' + t3Version + '.zip'
+}
 
 export function releaseVersion(version) {
   if (typeof version !== 'string' || !versionPattern.test(version)) {
@@ -12,27 +17,24 @@ export function releaseVersion(version) {
   return {version, prerelease: version.startsWith('0.') || version.includes('-')}
 }
 
-export function releaseInfo(pkg, lock, plugin, tag) {
+export function releaseInfo(pkg, lock, frontend, tag) {
+  if (typeof frontend === 'string' && tag === undefined) {
+    tag = frontend
+    frontend = undefined
+  }
   const version = pkg.version
   const info = releaseVersion(version)
-  if (lock.version !== version || lock.packages?.['']?.version !== version || plugin.version !== version) {
-    throw new Error('Version mismatch across package.json, package-lock.json and plugin.json')
+  if (lock.version !== version || lock.packages?.['']?.version !== version ||
+      (frontend?.version !== undefined && frontend.version !== version)) {
+    throw new Error('Version mismatch across package metadata and Custom Frontend')
   }
-  if (plugin.entries !== undefined) {
-    const entries = plugin.entries
-    if (!entries || typeof entries !== 'object' || Array.isArray(entries) ||
-        Object.keys(entries).length !== 2 || entries.web !== 'dist/web.js' ||
-        !Array.isArray(entries.styles) || entries.styles.length !== 1 || entries.styles[0] !== 'dist/styles.css') {
-      throw new Error('Invalid plugin entries')
-    }
-  }
-  if (plugin.repository !== undefined) {
-    let repository
-    try { repository = new URL(plugin.repository) } catch { throw new Error('Invalid plugin repository') }
-    if (typeof plugin.repository !== 'string' || repository.protocol !== 'https:' ||
-        repository.hostname !== 'github.com' || !/^\/[^/]+\/[^/]+\/?$/.test(repository.pathname) ||
-        repository.username || repository.password || repository.port || repository.search || repository.hash) {
-      throw new Error('Invalid plugin repository')
+  if (frontend !== undefined) {
+    const supported = frontend?.t3Versions
+    if (frontend?.repo !== repository || frontend?.install?.type !== 'github-release' ||
+        !Array.isArray(supported) || !supported.length ||
+        !supported.every(v => typeof v === 'string' && versionPattern.test(v)) ||
+        !supported.some(v => frontend.install.url === frontendUrl(version, v))) {
+      throw new Error('Invalid Custom Frontend repository, T3 versions or release URL')
     }
   }
   if (tag !== undefined && tag !== 'v' + version) throw new Error('Expected tag v' + version)
@@ -49,26 +51,34 @@ export function releaseNotes(changelog, version) {
 }
 
 function main([mode, value, ...extra]) {
+  const manifests = ['package.json', 'package-lock.json']
+  if (existsSync(frontendPath)) manifests.push(frontendPath)
   const data = manifests.map(path => JSON.parse(readFileSync(path, 'utf8')))
   if (extra.length || !['check', 'set', 'notes'].includes(mode)) {
     throw new Error('Usage: release.mjs check [tag] | set VERSION | notes TAG')
   }
   if (mode === 'set') {
     releaseVersion(value)
-    for (const item of data) item.version = value
-    data[1].packages[''].version = value
+    const [pkg, lock, frontend] = data
+    if (frontend !== undefined) {
+      releaseInfo(pkg, lock, frontend)
+      const t3Version = frontend.t3Versions.find(v => frontend.install.url === frontendUrl(pkg.version, v))
+      frontend.install.url = frontendUrl(value, t3Version)
+      if (frontend.version !== undefined) frontend.version = value
+    }
+    pkg.version = lock.version = lock.packages[''].version = value
     releaseInfo(...data)
     manifests.forEach((path, index) => writeFileSync(path, JSON.stringify(data[index], null, 2) + '\n'))
     return
   }
-  const {version, prerelease} = releaseInfo(...data, value)
+  const {version, prerelease} = releaseInfo(data[0], data[1], data[2], value)
   if (mode === 'notes' && !value) throw new Error('Missing release tag')
   const notes = releaseNotes(readFileSync('CHANGELOG.md', 'utf8').replaceAll('\r\n', '\n'), version)
   if (mode === 'notes') {
     console.log(notes)
     if (process.env.GITHUB_SHA) console.log('\nCommit: `' + process.env.GITHUB_SHA + '`')
-    console.log('\nInstallation and update instructions — [README.md](https://github.com/' +
-      (process.env.GITHUB_REPOSITORY || 'cl4uneck/t3-usage-plugin') + '/blob/' + value + '/README.md#installation).')
+    console.log('\nInstallation and updates: [README.md](https://github.com/' +
+      (process.env.GITHUB_REPOSITORY || 'cl4uneck/t3-usage-plugin') + '/blob/' + value + '/README.md).')
     if (process.env.GITHUB_OUTPUT) {
       appendFileSync(process.env.GITHUB_OUTPUT, 'prerelease=' + prerelease + '\n')
     }

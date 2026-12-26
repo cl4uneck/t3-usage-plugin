@@ -1,20 +1,15 @@
 import {build} from 'esbuild'
-import {mkdir,copyFile,writeFile,readFile} from 'node:fs/promises'
+import {mkdir,writeFile,readFile} from 'node:fs/promises'
 
 await mkdir('dist',{recursive:true})
-await mkdir('build/extension/dist',{recursive:true})
+await mkdir('build',{recursive:true})
 const cssSource=(await readFile('src/styles.css','utf8')).replaceAll('\r\n','\n')
-await writeFile('dist/styles.css',cssSource)
+await writeFile('dist/usage-monitor.css',cssSource)
 const config={bundle:true,format:'iife',target:'chrome120',minify:true,legalComments:'none',define:{'process.env.NODE_ENV':'"production"'}}
 const license=async path=>(await readFile('node_modules/'+path,'utf8')).replaceAll('*/','* /')
 const icons=await license('lucide-react/LICENSE')
-await build({...config,entryPoints:['src/extension.jsx'],outfile:'dist/web.js',
-  banner:{js:'/* '+icons+' */'},
-  plugins:[{name:'t3-react',setup(b){
-    b.onResolve({filter:/^react$/},()=>({path:'react',namespace:'t3'}))
-    b.onLoad({filter:/.*/,namespace:'t3'},()=>({contents:'module.exports=host.React;'}))
-  }}]})
-await Promise.all(['plugin.json','dist/web.js','dist/styles.css'].map(path=>copyFile(path,'build/extension/'+path)))
+await build({...config,entryPoints:['src/overlay.jsx'],outfile:'dist/usage-monitor.mjs',
+  format:'esm',external:['react','react-dom','react/jsx-runtime'],banner:{js:'/* '+icons+' */'}})
 const preview=await build({...config,entryPoints:['src/preview.jsx'],write:false})
 const fonts=await Promise.all(['latin','cyrillic'].map(async lang=>{
   const font=await readFile('node_modules/@fontsource-variable/inter/files/inter-'+lang+'-wght-normal.woff2')

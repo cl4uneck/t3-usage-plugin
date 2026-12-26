@@ -5,23 +5,21 @@ import assert from 'node:assert/strict'
 import {releaseInfo, releaseNotes} from '../scripts/release.mjs'
 
 function files(version) {
-  return [{version}, {version, packages: {'': {version}}}, {version}]
+  const repo='https://github.com/cl4uneck/t3-usage-plugin'
+  return [{version}, {version, packages: {'': {version}}}, {
+    repo,t3Versions:['0.1.18'],install:{type:'github-release',
+      url:repo+'/releases/download/v'+version+'/t3-usage-monitor-frontend-v'+version+'-t3-0.1.18.zip'}
+  }]
 }
 
-test('release metadata validates dist entries and GitHub repository',()=>{
-  const inputs=files('0.2.0')
-  const plugin=inputs[2]
-  plugin.entries={web:'dist/web.js',styles:['dist/styles.css']}
-  plugin.repository='https://github.com/cl4uneck/t3-usage-plugin'
-  assert.equal(releaseInfo(...inputs).version,'0.2.0')
-  for(const entries of [{web:'web.js',styles:['styles.css']},
-    {web:'dist/web.js',styles:['dist/styles.css'],extra:'dist/extra.js'}]) {
-    assert.throws(()=>releaseInfo(inputs[0],inputs[1],{...plugin,entries}),/entries/)
-  }
-  for(const repository of ['bad','http://github.com/cl4uneck/t3-usage-plugin',
-    'https://example.com/cl4uneck/t3-usage-plugin','https://github.com/cl4uneck',
-    'https://github.com/cl4uneck/t3-usage-plugin?x=1']) {
-    assert.throws(()=>releaseInfo(inputs[0],inputs[1],{...plugin,repository}),/repository/)
+test('Custom Frontend metadata is optional and must match when present',()=>{
+  const [pkg,lock,frontend]=files('0.3.0')
+  assert.equal(releaseInfo(pkg,lock).version,'0.3.0')
+  assert.equal(releaseInfo(pkg,lock,frontend,'v0.3.0').version,'0.3.0')
+  assert.equal(releaseInfo(pkg,lock,'v0.3.0').version,'0.3.0')
+  for(const invalid of [null,{}, {...frontend,repo:'https://example.com'}, {...frontend,t3Versions:['0.1.19']},
+    {...frontend,install:{...frontend.install,url:frontend.install.url.replace('v0.3.0','v0.2.0')}}]) {
+    assert.throws(()=>releaseInfo(pkg,lock,invalid),/Invalid Custom Frontend/)
   }
 })
 
@@ -56,19 +54,26 @@ test('release notes exclude pending and adjacent versions and fail on ambiguous 
 })
 
 function fixture() {
-  const tag = 'v0.2.0', sha = 'a'.repeat(40)
-  const files = ['t3-usage-monitor-v0.2.0.zip','demo.html','agents.png','compact.png',
+  const tag = 'v0.3.0', sha = 'a'.repeat(40)
+  const files = ['t3-usage-monitor-module-'+tag+'.zip','t3-usage-monitor-frontend-'+tag+'-t3-0.1.18.zip',
+    'usage-monitor.json','demo.html','agents.png','compact.png',
     'history.png','providers.png','quotas.png']
   const draft = {id: 10, tag_name: tag, prerelease: true, draft: true, body: 'Commit: `'+sha+'`',
     assets: [...files,'SHA256SUMS'].map((name,id) => ({name,id,size:1,state:'uploaded'}))}
   const state = {draft, sha, writes: 0}
-  const sums = files.map(name => createHash('sha256').update(name).digest('hex')+'  '+name+'\n').join('')
   state.run = () => publish(tag, sha, (path, ...args) => {
     if (path.startsWith('releases?')) return JSON.stringify([[draft]])
     if (path.startsWith('commits/')) return JSON.stringify({sha:state.sha})
     if (path.startsWith('releases/assets/')) {
       const id = Number(path.split('/').at(-1))
-      return Buffer.from(files[id] ?? (state.corrupt ? 'broken' : sums))
+      const hash = data => createHash('sha256').update(data).digest('hex')
+      const contents = files.map(name => name === 'usage-monitor.json' ? JSON.stringify({
+        t3Versions:['0.1.18'], install:{type:'github-release',
+          url:'https://github.com/cl4uneck/t3-usage-plugin/releases/download/'+tag+'/'+files[1],
+          sha256:state.mismatchedManifest ? '0'.repeat(64) : hash(files[1])}
+      }) : name)
+      const sums = files.map((name,index) => hash(contents[index])+'  '+name+'\n').join('')
+      return Buffer.from(id===state.damagedAsset?'damaged':contents[id] ?? (state.corrupt ? 'broken' : sums))
     }
     assert.equal(path, 'releases/10')
     if (!args.length) return JSON.stringify(draft)
@@ -85,10 +90,18 @@ test('publication updates exactly one matching verified draft', () => {
   assert.equal(state.writes, 1)
 })
 
+test('publication rejects a manifest with a mismatched frontend checksum', () => {
+  const state = fixture()
+  state.mismatchedManifest = true
+  assert.throws(state.run, /Frontend manifest does not match a verified release archive/)
+  assert.equal(state.writes, 0)
+})
+
 test('rejected release never sends a write request', () => {
   for (const change of [
     s => s.draft.draft = false, s => s.sha = 'b'.repeat(40), s => s.draft.prerelease = false,
-    s => s.draft.body = '', s => s.draft.assets.pop(), s => s.corrupt = true
+    s => s.draft.body = '', s => s.draft.assets.pop(), s => s.corrupt = true,
+    s => s.draft.assets.splice(1,1), s => s.damagedAsset = 0, s => s.damagedAsset = 1
   ]) {
     const state = fixture()
     change(state)

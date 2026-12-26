@@ -1,13 +1,14 @@
 import {mountHost,checkLifecycle,checkBurst,checkHostResilience,checkUpdates,checkPartialCosts,checkRegression,checkHotfix,checkReviewFixes} from '../tests/host.mjs'
 import {chromium} from 'playwright-core'
-import {mkdir,readFile} from 'node:fs/promises'
+import {mkdir} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
 import assert from 'node:assert/strict'
 
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH || undefined,headless:true})
 const errors=[]
 try {
-  await mkdir('docs/screenshots',{recursive:true})
+  const saveImages=!process.argv.includes('--verify-only')
+  if(saveImages) await mkdir('docs/screenshots',{recursive:true})
   const page=await browser.newPage({viewport:{width:710,height:1100},deviceScaleFactor:2,timezoneId:'Europe/Kyiv'})
   page.on('pageerror',e=>errors.push(e.message))
   page.setDefaultTimeout(6000)
@@ -17,7 +18,7 @@ try {
   const fit=async()=>assert.equal(await page.evaluate(()=>Array.from(document.querySelectorAll('.tm-panel, .tm-report, .tm-tools, .tm-window, .tm-agent, .tm-panel main, .tm-metrics, .tm-pill')).every(e=>e.scrollWidth<=e.clientWidth+1)),true,'overflow')
   const photo=async name=>{
     await fit()
-    await page.locator('.tm-panel,.tm-pill').screenshot({path:'docs/screenshots/'+name+'.png',omitBackground:true})
+    if(saveImages) await page.locator('.tm-panel,.tm-pill').screenshot({path:'docs/screenshots/'+name+'.png',omitBackground:true})
   }
   assert.equal(await page.getByRole('button',{name:'Settings',exact:true}).count(),1)
   await click('Settings')
@@ -111,5 +112,5 @@ try {
   await checkHotfix(page)
   await checkReviewFixes(page)
   assert.deepEqual(errors,[])
-  console.log('5 PNGs, filters, percentages, ranges, narrow layout, collapse and host transitions OK')
+  console.log(saveImages?'5 PNGs saved.':'Screenshots skipped.', 'Demo and Custom Frontend checks passed.')
 } finally { await browser.close() }

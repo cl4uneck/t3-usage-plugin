@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {compareVersions,selectLatestRelease,shouldCheckUpdates,isUpdateDismissed,checkForUpdates,RELEASES_URL} from '../src/updates.js'
+import {compareT3Versions,compareVersions,selectLatestRelease,shouldCheckUpdates,isUpdateDismissed,checkForUpdates,RELEASES_URL} from '../src/updates.js'
 
 const now=Date.UTC(2026,11,16,12)
 const release=(tag_name,extra={})=>({tag_name,...extra})
@@ -20,6 +20,8 @@ test('release selection respects preview defaults, drafts, validity and current 
   assert.equal(selectLatestRelease(releases,'0.2.0',undefined,now).version,'0.3.0-alpha.1')
   assert.equal(selectLatestRelease([...releases,release('v0.3.0')],'0.2.0',undefined,now).version,'0.3.0')
   assert.equal(selectLatestRelease(releases.slice(0,4),'0.2.0',undefined,now),null)
+  for(const tag of ['vv2.3.4',' 2.3.4', ['v2.3.4'], '2.3.4-nightly.20261227.0100'])
+    assert.equal(selectLatestRelease([release(tag)],'0.2.0',true,now),null)
   const stable=[release('v1.1.0-rc.1',{prerelease:true}),release('v1.1.0')]
   assert.equal(selectLatestRelease(stable,'1.0.0',undefined,now).version,'1.1.0')
   assert.equal(selectLatestRelease(stable.slice(0,1),'1.0.0',undefined,now),null)
@@ -65,4 +67,18 @@ test('update check silently returns an error for network, HTTP, JSON and missing
   const mocks=[async()=>{throw new Error('offline')}, ...[429,403,500].map(status=>async()=>({ok:false,status})),
     async()=>({ok:true,json:async()=>{throw new SyntaxError('bad json')}}),async()=>({ok:true,json:async()=>({})}),null]
   for(const fetchImpl of mocks) assert.deepEqual(await checkForUpdates({currentVersion:'0.2.0',now,fetchImpl}),error)
+})
+
+test('T3 nightlies sort by date and build but are never monitor releases',()=>{
+  const versions=['0.1.17','0.1.18-nightly.20261220.2359','v0.1.18-nightly.20261221.0001',
+    '0.1.18-nightly.20261221.0010','v0.1.18-nightly.20261226.9999','v0.1.18-nightly.20261226.10000',
+    'v0.1.18-nightly.20261227.9999','v0.1.18','0.1.19-nightly.20261222.0001']
+  for(let i=1;i<versions.length;i++) {
+    assert.equal(compareT3Versions(versions[i-1],versions[i]),-1)
+    assert.equal(compareT3Versions(versions[i],versions[i-1]),1)
+  }
+  for(const invalid of [null,{},'','0.1.18-nightly.1234.1','v0.1.18-rc.1-nightly.20261221.1234'])
+    assert.equal(compareT3Versions(invalid,'0.1.18'),null)
+  assert.equal(compareVersions(versions[1],'0.1.17'),null)
+  assert.equal(selectLatestRelease([release(versions[1])],'0.1.17',true),null)
 })
