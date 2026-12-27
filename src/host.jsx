@@ -93,27 +93,45 @@ export function useHostLang() {
   return lang
 }
 
+function backgroundIsLight(element) {
+  if(!element) return null
+  const color=getComputedStyle(element).backgroundColor
+  const match=color.match(/^rgba?\(\s*([\d.]+)[, ]+\s*([\d.]+)[, ]+\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?/)
+  if(!match||match[4]!==undefined&&Number(match[4])<0.9) return null
+  const channels=match.slice(1,4).map(value=>{const c=Number(value)/255;return c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4})
+  return channels[0]*0.2126+channels[1]*0.7152+channels[2]*0.0722>0.5
+}
+
 function readTheme() {
   const el=typeof document!=='undefined'?document.documentElement:null
   if(!el) return 'dark'
-  if(el.classList?.contains('dark')) return 'dark'
-  if(el.classList?.contains('light')) return 'light'
-  const t=el.dataset?.theme
-  if(t==='light'||t==='dark') return t
-  const cs=el.style?.colorScheme
-  if(cs==='light'||cs==='dark') return cs
+  if(el.classList.contains('dark')) return 'dark'
+  if(el.classList.contains('light')) return 'light'
+  const theme=el.dataset.theme
+  if(theme==='light'||theme==='dark') return theme
+  const inline=el.style.colorScheme.trim().split(/\s+/)[0]
+  if(inline==='light'||inline==='dark') return inline
+  const scheme=getComputedStyle(el).colorScheme.trim()
+  if(scheme==='light'||scheme==='dark') return scheme
+  const background=backgroundIsLight(el)??backgroundIsLight(document.body)
+  if(background!==null) return background?'light':'dark'
+  if(typeof window.matchMedia==='function') return window.matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'
   return 'dark'
 }
 
 export function useHostTheme() {
   const [theme,setTheme]=useState(readTheme)
   useEffect(()=>{
-    if(typeof document==='undefined'||typeof MutationObserver==='undefined') return
+    if(typeof document==='undefined') return
     const sync=()=>setTheme(readTheme())
-    const mo=new MutationObserver(sync)
-    mo.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','data-theme-id','style']})
+    const mo=typeof MutationObserver!=='undefined'?new MutationObserver(sync):null
+    mo?.observe(document.documentElement,{attributes:true,attributeFilter:['class','data-theme','data-theme-id','style']})
+    if(document.body) mo?.observe(document.body,{attributes:true,attributeFilter:['class','data-theme','style']})
+    const media=window.matchMedia?.('(prefers-color-scheme: light)')
+    if(media?.addEventListener) media.addEventListener('change',sync)
+    else media?.addListener?.(sync)
     sync()
-    return ()=>mo.disconnect()
+    return ()=>{mo?.disconnect();if(media?.removeEventListener)media.removeEventListener('change',sync);else media?.removeListener?.(sync)}
   },[])
   return theme
 }

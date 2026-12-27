@@ -75,19 +75,33 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
       const right=rect.right-parseFloat(getComputedStyle(header).paddingRight)
       const inset=controls.reduce((space,control)=>{
         const box=control.getBoundingClientRect()
-        return box.width&&box.bottom>rect.top&&box.top<rect.bottom&&box.right>rect.left
+        return box.width>0&&box.bottom>rect.top&&box.top<rect.bottom&&box.right>rect.left&&
+          (control.matches('[data-workspace-titlebar-controls]')||box.left>=rect.left+rect.width*0.45)
           ?Math.max(space,right-box.left+8):space
       },0)
       slot.style.setProperty('--tm-controls-inset',Math.ceil(inset)+'px')
       setDockWidth(slot.clientWidth)
     }
-    window.addEventListener('resize',update)
     const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(update):null
     const bind=()=>{
       observer?.disconnect()
       slot?.style.removeProperty('--tm-controls-inset')
       header=document.querySelector('[data-chat-header]')
-      controls=docking&&header?[...document.querySelectorAll('[data-workspace-titlebar-controls]')]:[]
+      const rect=header?.getBoundingClientRect()
+      const candidates=[]
+      if(docking&&header){
+        const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT,{acceptNode:node=>
+          node.matches('.t3-monitor,[data-usage-monitor-slot],.tm-header-dock,[data-chat-messages],[data-chat-composer-stack],[role="log"]')
+            ?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT})
+        while(walker.nextNode())if(walker.currentNode.matches('[data-workspace-titlebar-controls],button,[role=button]'))candidates.push(walker.currentNode)
+      }
+      controls=candidates.filter(control=>{
+        if(control.closest('.t3-monitor,[data-usage-monitor-slot],.tm-header-dock,[data-chat-messages],[data-chat-composer-stack],[role="log"]'))return false
+        if(control.matches('[data-workspace-titlebar-controls]'))return true
+        const box=control.getBoundingClientRect()
+        return box.width>0&&box.height>0&&box.bottom>rect.top&&box.top<rect.bottom&&
+          box.left>=rect.left+rect.width*0.45&&(!header.contains(control)||['fixed','absolute'].includes(getComputedStyle(control).position))
+      })
       slot=docking&&header?header.querySelector('[data-usage-monitor-slot]'):null
       if(slot||fallback?.parentElement!==header){
         fallback?.remove()
@@ -107,18 +121,37 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
       }
       update()
     }
+    window.addEventListener('resize',bind)
     // Avoid rescanning the workspace on every streaming message or monitor update.
     const attributes=['data-chat-header','data-usage-monitor-slot','data-workspace-titlebar-controls']
     const markers=attributes.map(key=>'['+key+']').join(',')
-    const relevant=node=>node.nodeType===1&&(node.matches(markers)||node.querySelector(markers))
+    const relevant=node=>{
+      if(node.nodeType!==1)return false
+      if(node.matches(markers)||node.querySelector(markers))return true
+      if(node.closest?.('.t3-monitor,[data-usage-monitor-slot],.tm-header-dock,[data-chat-messages],[data-chat-composer-stack],[role=log]'))return false
+      const check=control=>{
+        if(!control.matches('button,[role=button]')||!header)return false
+        const rect=header.getBoundingClientRect(),box=control.getBoundingClientRect()
+        return box.width>0&&box.height>0&&box.bottom>rect.top&&box.top<rect.bottom&&box.left>=rect.left+rect.width*0.45&&
+          (!header.contains(control)||['fixed','absolute'].includes(getComputedStyle(control).position))
+      }
+      if(check(node))return true
+      const walker=document.createTreeWalker(node,NodeFilter.SHOW_ELEMENT,{acceptNode:child=>
+        child.matches('.t3-monitor,[data-usage-monitor-slot],.tm-header-dock,[data-chat-messages],[data-chat-composer-stack],[role="log"]')
+          ?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT})
+      while(walker.nextNode())if(check(walker.currentNode))return true
+      return false
+    }
     const mutations=typeof MutationObserver!=='undefined'?new MutationObserver(records=>{
-      if((slot&&!slot.isConnected)||records.some(record=>record.type==='attributes'||
-        [...record.addedNodes,...record.removedNodes].some(relevant)))bind()
+      if((slot&&!slot.isConnected)||records.some(record=>{
+        if(record.target.closest?.('[data-chat-messages],[data-chat-composer-stack],[role=log]'))return false
+        return record.type==='attributes'||[...record.addedNodes,...record.removedNodes].some(relevant)
+      }))bind()
     }):null
     mutations?.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:attributes})
     bind()
     return ()=>{
-      window.removeEventListener('resize',update)
+      window.removeEventListener('resize',bind)
       observer?.disconnect()
       mutations?.disconnect()
       slot?.style.removeProperty('--tm-controls-inset')
@@ -161,7 +194,8 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
     },
     onLostPointerCapture(){origin.current=null;move(null)}
   }
-  return {handlers,dock:docking?dock:null,dockWidth,maxVisible:screen.width<=420?2:screen.width<=580?3:4}
+  const available=docking&&dockWidth>0?Math.min(screen.width,dockWidth):screen.width
+  return {handlers,dock:docking?dock:null,dockWidth,maxVisible:available<=200?1:available<=420?2:available<=580?3:4}
 }
 
 function Bar({rows,items,maxVisible,now,lang,colorThresholds,context,tokenTitle,compact,dragMode,openBtnRef,show,updates}) {

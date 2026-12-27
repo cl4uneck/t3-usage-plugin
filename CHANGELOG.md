@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.9.3]
+
+- Fixed the docked header bar overlapping right-side chat header controls such as **Maximize panel**, and reduced header resize-observer work during streaming messages.
+- Fixed Light theme detection and contrast in both the docked header bar and the expanded panel, including History chart bars.
+- Fixed keyboard focus after clicking **Reset position** in Settings so pressing `Escape` closes the panel cleanly without intercepting `Escape` from unrelated host dialogs.
+- Added Codex `config.toml` support to `scripts/register-mcp.mjs`, including quoted table headers, array tables, multiline values, and safe conflict handling.
+- Added cross-platform CI verification across Linux, macOS, and Windows alongside automated API/MCP contract and artifact privacy checks.
+
 ## [0.9.2]
 
 - Docked the compact usage bar inside the T3 Code chat header with automatic spacing for titlebar controls, draggable header whitespace, and one-click reset from floating mode.

@@ -36,7 +36,19 @@ jobs:
           for f in core/*.js daemon/*.js scripts/register-mcp.mjs; do node --check "$f"; done
           bash -n install.sh
           pwsh -NoProfile -Command '$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors); if ($errors) { $errors; exit 1 }'
-      - run: python3 scripts/package.py
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install jsonschema==4.26.0
+      - name: Check contracts
+        id: contracts
+        run: python3 scripts/monitor_contracts.py
+      - name: Package
+        id: package
+        run: python3 scripts/package.py
+      - name: Check artifact privacy
+        id: privacy
+        run: node scripts/verify-privacy.mjs
       - name: Reject outdated distributables
         run: |
           for file in dist/usage-monitor.mjs dist/usage-monitor.css artifacts/demo.html artifacts/t3-usage-monitor-module.zip; do
@@ -113,8 +125,48 @@ jobs:
           path: release/
           if-no-files-found: error
 
+      - name: Generate CI report
+        if: always()
+        env:
+          CI_REPORT_CHECKS: >-
+            [{"name":"job","command":"all preceding workflow steps","outcome":"${{ job.status }}"},{"name":"contracts","command":"python3 scripts/monitor_contracts.py","outcome":"${{ steps.contracts.outcome }}"},{"name":"package","command":"python3 scripts/package.py","outcome":"${{ steps.package.outcome }}"},{"name":"privacy","command":"node scripts/verify-privacy.mjs","outcome":"${{ steps.privacy.outcome }}"}]
+        run: node scripts/ci-report.mjs --out "$RUNNER_TEMP/ci-report.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ci-report-ubuntu
+          path: ${{ runner.temp }}/ci-report.json
+          if-no-files-found: error
+
+  cross-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Run checks and generate report
+        run: node scripts/ci-report.mjs --cross-os --out "${{ runner.temp }}/ci-report-${{ matrix.os }}.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ci-report-${{ matrix.os }}
+          path: ${{ runner.temp }}/ci-report-${{ matrix.os }}.json
+          if-no-files-found: error
+
   draft:
-    needs: check
+    needs: [check, cross-os]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5

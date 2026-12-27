@@ -1,7 +1,7 @@
 # T3 Usage Monitor
 
 See provider quotas, reset times and remaining context without leaving your chat.<br>
-This Custom Frontend adds a compact panel to T3 Code. The v0.9.2 prebuilt download targets T3 Code 0.1.18.
+This Custom Frontend adds a compact panel to T3 Code. The v0.9.3 prebuilt download targets T3 Code 0.1.18.
 
 [Releases](https://github.com/cl4uneck/t3-usage-plugin/releases) · [Screenshots & offline demo](#screenshots--offline-demo) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE)
 

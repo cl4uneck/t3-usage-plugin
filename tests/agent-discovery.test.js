@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {spawnSync} from 'node:child_process'
-import {buildMcpRegistration, detectRegistrationConflict, applyRegistration, removeRegistration, diagnoseRegistration} from '../scripts/register-mcp.mjs'
+import {buildMcpRegistration, detectRegistrationConflict, applyRegistration, removeRegistration, diagnoseRegistration, parseTomlRegistration} from '../scripts/register-mcp.mjs'
 
+const validToml = value => assert.equal(spawnSync('python', ['-c', 'import sys, tomllib; tomllib.loads(sys.stdin.read())'], {input:value, encoding:'utf8'}).status, 0)
 const entry = () => buildMcpRegistration({mcpEntryPath: '/adapter.mjs', ipcPath: '/socket'})
 test('registration is local stdio with limited explicit scopes', () => {
   const value = entry()
@@ -62,4 +64,148 @@ test('read-only skill has frontmatter and remains concise', async () => {
   const skill = await readFile('skills/t3-usage-monitor-read/SKILL.md', 'utf8')
   assert.match(skill, /^---\r?\nname: t3-usage-monitor-read\r?\ndescription: .+\r?\n---/)
   assert.ok(skill.split(/\r?\n/).length < 120)
+})
+
+
+test('Codex TOML registration preserves other sections, handles conflicts and removes only managed tables', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-toml-'))
+  try {
+    const config = join(dir, 'config.toml')
+    const original = '# Codex settings\nmodel = "example"\n\n[mcp_servers.other]\ncommand = "other" # keep\n'
+    await writeFile(config, original)
+    const run = (...args) => { const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'}); if (result.status === 0 && args.includes('--apply')) validToml(readFileSync(config, 'utf8')); return result }
+    const options = ['--mcp-entry', 'D:\\t3-usage-plugin\\daemon\\mcp.js', '--ipc-path', 'D:\\pipe\\"socket"']
+    assert.equal(JSON.parse(run('--diagnose').stdout).registered, false)
+    assert.match(run(...options, '--dry-run').stdout, /added/)
+    assert.equal(await readFile(config, 'utf8'), original)
+    assert.match(run(...options, '--apply').stdout, /added/)
+    const applied = await readFile(config, 'utf8')
+    assert.ok(applied.startsWith(original))
+    assert.match(applied, /\\\\/)
+    assert.equal(JSON.parse(run('--diagnose').stdout).registered, true)
+    assert.match(run(...options, '--apply').stdout, /unchanged/)
+    assert.equal(await readFile(config, 'utf8'), applied)
+    const conflict = applied.replace('command = "node"', 'command = "different"')
+    await writeFile(config, conflict)
+    assert.equal(run(...options, '--apply').status, 1)
+    assert.equal(await readFile(config, 'utf8'), conflict)
+    assert.match(run(...options, '--apply', '--force').stdout, /updated/)
+    assert.match(run('--remove', '--apply').stdout, /removed/)
+    assert.equal((await readFile(config, 'utf8')).trimEnd(), original.trimEnd())
+    await rm(config)
+    assert.equal(JSON.parse(run('--diagnose').stdout).registered, false)
+    assert.equal(run(...options, '--apply').status, 0)
+    await writeFile(config, '[broken\n')
+    const malformed = run('--diagnose')
+    assert.equal(malformed.status, 1)
+    assert.match(malformed.stderr, /Invalid TOML/)
+  } finally { await rm(dir, {recursive: true, force: true}) }
+})
+
+test('Codex TOML quoted table names and inline environment are diagnosed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-toml-'))
+  try {
+    const config = join(dir, 'config.TOML')
+    const run = () => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--diagnose'], {encoding: 'utf8'})
+    for (const key of ['"t3-usage-monitor"', "'t3-usage-monitor'"]) {
+      for (const env of [
+        'env = { T3_UM_IPC_PATH = "secret", T3_UM_SCOPES = "quotas,resets,recommendations,budget", T3_UM_ENVIRONMENTS = "local" }',
+        `[mcp_servers.${key}.env]\nT3_UM_IPC_PATH = "secret"\nT3_UM_SCOPES = "quotas,resets,recommendations,budget"\nT3_UM_ENVIRONMENTS = "local"`,
+      ]) {
+        await writeFile(config, `[mcp_servers.${key}]\ncommand = "node"\nargs = ["adapter"]\n${env}\n`)
+        const result = run()
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(JSON.parse(result.stdout).stdioOnly, true)
+        assert.doesNotMatch(result.stdout, /secret|adapter/)
+      }
+    }
+  } finally { await rm(dir, {recursive: true, force: true}) }
+})
+
+
+test('Codex TOML preserves repeated array tables and multiline unrelated values', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-toml-real-'))
+  try {
+    const config = join(dir, 'config.toml')
+    const original = `# Codex configuration
+[[projects]]
+name = "first"
+paths = [
+  "a", # comment
+  "b",
+]
+instructions = """First line
+Second line
+"""
+[[projects]]
+name = "second"
+[profiles.work]
+settings = { enabled = true, label = "work" }
+`
+    await writeFile(config, original)
+    const run = (...args) => { const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'}); if (result.status === 0 && args.includes('--apply')) validToml(readFileSync(config, 'utf8')); return result }
+    const options = ['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket']
+    let applied
+    for (const args of [['--diagnose'], [...options, '--apply'], [...options, '--apply'], ['--remove', '--apply']]) {
+      const result = run(...args)
+      assert.equal(result.status, 0, result.stderr)
+      const contents = await readFile(config, 'utf8')
+      assert.ok(contents.startsWith(original))
+      if (args.includes('--apply') && !args.includes('--remove')) {
+        if (applied !== undefined) assert.equal(contents, applied)
+        else applied = contents
+      }
+      if (args.includes('--remove')) assert.equal(contents.trimEnd(), original.trimEnd())
+    }
+    for (const invalid of ['value = [\n "a"\n', 'value = """unclosed\n', '[broken\n', '[mcp_servers.t3-usage-monitor]\nargs = [\n']) {
+      await writeFile(config, invalid)
+      assert.equal(run('--diagnose').status, 1)
+    }
+  } finally { await rm(dir, {recursive: true, force: true}) }
+})
+
+
+test('dotted and inline registrations are diagnosed and cannot be overwritten', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-unmanaged-'))
+  try {
+    const file = join(dir, 'config.toml')
+    const run = (...args) => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', file, ...args], {encoding:'utf8'})
+    const options = ['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket']
+    for (const original of ['mcp_servers.t3-usage-monitor.command = "node"\n', '[mcp_servers]\n"t3-usage-monitor" = { command = "node", args = ["a"] }\n', 'mcp_servers = { t3-usage-monitor = { command = "node" } }\n', '[mcp_servers]\nt3-usage-monitor.env.T3_UM_IPC_PATH = "x"\n']) {
+      await writeFile(file, original)
+      assert.equal(JSON.parse(run('--diagnose').stdout).registered, true)
+      assert.equal(detectRegistrationConflict(parseTomlRegistration(original).config, entry()).conflict, true)
+      for (const args of [[...options, '--apply'], [...options, '--apply', '--force'], ['--remove', '--apply']]) {
+        assert.equal(run(...args).status, 1)
+        assert.equal(await readFile(file, 'utf8'), original)
+      }
+    }
+  } finally { await rm(dir, {recursive:true, force:true}) }
+})
+
+test('quoted bracket headers and nested array tables survive edits and comments survive removal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-headers-'))
+  try {
+    const file = join(dir, 'config.toml')
+    const original = `[projects."D:\\\\work\\\\[foo]"]\nlabel = "x"\n[projects.'[demo]']\nname = "x"\n[[items]]\n[items.env]\na = "1"\n[[items]]\n[items.env]\na = "2"\n`
+    await writeFile(file, original)
+    const run = (...args) => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', file, ...args], {encoding:'utf8'})
+    assert.equal(run('--apply', '--mcp-entry', '/adapter', '--ipc-path', '/socket').status, 0)
+    let text = await readFile(file, 'utf8')
+    assert.ok(text.startsWith(original))
+    const validate = value => assert.equal(spawnSync('python', ['-c', 'import sys, tomllib; tomllib.loads(sys.stdin.read())'], {input:value, encoding:'utf8'}).status, 0)
+    validate(text)
+    text += '\n# next section comment\n[other]\nx = 1\n'
+    await writeFile(file, text)
+    assert.equal(run('--remove', '--apply').status, 0)
+    text = await readFile(file, 'utf8')
+    assert.ok(text.includes('# next section comment\n[other]'))
+    validate(text)
+  } finally { await rm(dir, {recursive:true, force:true}) }
+})
+
+test('registration equality ignores object key order', () => {
+  const value = entry()
+  const config = {mcpServers: {'t3-usage-monitor': {env: {...value.env}, args: value.args, command: value.command}}}
+  assert.equal(detectRegistrationConflict(config, value).conflict, false)
 })

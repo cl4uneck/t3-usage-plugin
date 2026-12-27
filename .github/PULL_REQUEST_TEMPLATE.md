@@ -10,14 +10,17 @@
 
 ## Verification evidence
 
-List commands and exit codes.
+Command + exit code: 0
 
 ## Privacy/leak check
 
+Explicitly confirm that the privacy/leak check passed and is clean.
+
 ## Independent AI/Maintainer review
 
-Review reference: 
-Reviewed HEAD SHA: 
+- Reviewer identity/model:
+- Review reference (HTTPS URL):
+- Reviewed full HEAD SHA (40 hex chars):
 
 ## Test justification
 

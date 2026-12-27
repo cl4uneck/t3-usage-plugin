@@ -4,7 +4,13 @@ import { fileURLToPath } from 'node:url'
 
 const defaults = ['quotas', 'resets', 'recommendations', 'budget']
 const copy = value => structuredClone(value)
-const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const equal = (a, b) => {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => equal(v, b[i]))
+  const ak = Object.keys(a).sort(), bk = Object.keys(b).sort()
+  return ak.length === bk.length && ak.every((key, i) => key === bk[i] && equal(a[key], b[key]))
+}
 const list = value => typeof value === 'string' ? value.split(',').map(x => x.trim()).filter(Boolean) : []
 const sameList = (a, b) => equal([...new Set(a)].sort(), [...new Set(b)].sort())
 
@@ -57,6 +63,198 @@ export function diagnoseRegistration(config, {ipcAvailable, expectedScopes = def
   return {registered, stdioOnly, scopes: {actual, expected: [...expectedScopes], missing, matches: sameList(actual, expectedScopes)}, conflicts, ipcAvailable: typeof ipcAvailable === 'boolean' ? ipcAvailable : null, protocol: 'unknown', tools: 'unknown', freshness: 'unknown', nextSteps}
 }
 
+// Parse values without evaluating configuration text. The scanner also accepts values
+// in unrelated Codex sections so that editing never requires rewriting those sections.
+function tomlValue(source) {
+  let i = 0
+  const fail = () => { throw new Error('Invalid TOML configuration') }
+  const space = () => {
+    while (i < source.length) {
+      if (/\s/.test(source[i])) i++
+      else if (source[i] === '#') { while (i < source.length && source[i] !== '\n') i++ }
+      else break
+    }
+  }
+  const string = () => {
+    const quote = source[i++]
+    const multiline = source.slice(i, i + 2) === quote.repeat(2)
+    if (multiline) i += 2
+    let out = ''
+    while (i < source.length) {
+      const c = source[i++]
+      if (c === quote) {
+        if (!multiline) return out
+        if (source.slice(i, i + 2) === quote.repeat(2)) { i += 2; return out }
+        out += c; continue
+      }
+      if (c === '\\' && quote === '"') {
+        const esc = source[i++]
+        const simple = {'"': '"', '\\': '\\', b: '\b', t: '\t', n: '\n', f: '\f', r: '\r'}
+        if (multiline && /\s/.test(esc ?? '')) { while (/\s/.test(source[i] ?? '') && i < source.length) i++ }
+        else if (Object.hasOwn(simple, esc)) out += simple[esc]
+        else if (esc === 'u' || esc === 'U') {
+          const length = esc === 'u' ? 4 : 8
+          const hex = source.slice(i, i + length)
+          if (!new RegExp(`^[0-9a-fA-F]{${length}}$`).test(hex)) fail()
+          const code = parseInt(hex, 16)
+          if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) fail()
+          out += String.fromCodePoint(code); i += length
+        } else fail()
+      } else { if (!multiline && (c === '\n' || c === '\r')) fail(); out += c }
+    }
+    fail()
+  }
+  const key = () => {
+    space()
+    if (source[i] === '"' || source[i] === "'") return string()
+    const match = /^[A-Za-z0-9_-]+/.exec(source.slice(i))
+    if (!match) fail()
+    i += match[0].length; return match[0]
+  }
+  const value = () => {
+    space()
+    if (source[i] === '"' || source[i] === "'") return string()
+    if (source[i] === '[') {
+      i++; const result = []; space()
+      while (source[i] !== ']') {
+        result.push(value()); space()
+        if (source[i] === ',') { i++; space(); if (source[i] === ']') break }
+        else if (source[i] !== ']') fail()
+      }
+      i++; return result
+    }
+    if (source[i] === '{') {
+      i++; const result = {}; space()
+      while (source[i] !== '}') {
+        const k = key(); space(); if (source[i++] !== '=') fail()
+        if (Object.hasOwn(result, k)) fail()
+        Object.defineProperty(result, k, {value: value(), enumerable: true, writable: true, configurable: true}); space()
+        if (source[i] === ',') { i++; space(); if (source[i] === '}') fail() }
+        else if (source[i] !== '}') fail()
+      }
+      i++; return result
+    }
+    const match = /^[^\s,\]}#]+/.exec(source.slice(i))
+    if (!match) fail()
+    i += match[0].length
+    if (match[0] === 'true') return true
+    if (match[0] === 'false') return false
+    if (/^[+-]?(?:\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?|inf|nan)$/.test(match[0]) || /^\d{4}-\d\d-\d\d/.test(match[0])) return match[0]
+    fail()
+  }
+  const result = value(); space()
+  if (i < source.length && source[i] !== '#') fail()
+  return result
+}
+
+function tomlKeys(source) {
+  const keys = []
+  const re = /\s*(?:([A-Za-z0-9_-]+)|("(?:[^"\\]|\\.)*")|('(?:[^']*)'))\s*(\.|$)/gy
+  let match
+  while ((match = re.exec(source))) {
+    keys.push(match[1] ?? tomlValue(match[2] ?? match[3]))
+    if (!match[4]) return keys
+  }
+  throw new Error('Invalid TOML configuration')
+}
+
+export function parseTomlRegistration(text) {
+  const config = {mcpServers: {}}
+  const sections = []
+  let section = [], current = null, offset = 0
+  const seen = new Set()
+  let unmanagedForm = false
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  for (let index = 0; index < lines.length; index++) {
+    let line = lines[index]
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) { offset += line.length; continue }
+    if (trimmed.startsWith('[')) {
+      const arrayTable = trimmed.startsWith('[[')
+      const opening = arrayTable ? 2 : 1
+      let quote = null, escaped = false, end = -1
+      for (let i = opening; i < trimmed.length; i++) {
+        const c = trimmed[i]
+        if (quote) {
+          if (escaped) escaped = false
+          else if (quote === '"' && c === '\\') escaped = true
+          else if (c === quote) quote = null
+        } else if (c === '"' || c === "'") quote = c
+        else if (c === ']') { end = i; break }
+      }
+      const closing = arrayTable ? ']]' : ']'
+      if (end < 0 || !trimmed.slice(end).startsWith(closing) || !/^\s*(?:#.*)?$/.test(trimmed.slice(end + closing.length))) throw new Error('Invalid TOML configuration')
+      section = tomlKeys(trimmed.slice(opening, end))
+      if (arrayTable) for (const id of seen) {
+        const keys = JSON.parse(id)
+        if (section.every((key, i) => keys[i] === key) && keys.length > section.length) seen.delete(id)
+      }
+      if (arrayTable && section[0] === 'mcp_servers' && section[1] === 't3-usage-monitor') throw new Error('Invalid TOML configuration')
+      const id = JSON.stringify(section)
+      if (!arrayTable && seen.has(id)) throw new Error('Invalid TOML configuration')
+      if (!arrayTable) seen.add(id)
+      if (current) {
+        current.end = offset
+        if (current.keys[0] === 'mcp_servers' && current.keys[1] === 't3-usage-monitor') {
+          const trailing = /(?:(?<=\n)|^)(?:[ \t]*(?:#.*)?\r?\n)+$/.exec(text.slice(current.start, offset))
+          if (trailing) current.end = current.start + trailing.index
+        }
+      }
+      current = {keys: section, start: offset, end: text.length}; sections.push(current)
+      offset += line.length; continue
+    }
+    const match = /^\s*((?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*)\s*=\s*(.*)$/.exec(line.trimEnd())
+    if (!match) throw new Error('Invalid TOML configuration')
+    const keys = tomlKeys(match[1]); let val, valueText = match[2]
+    while (true) {
+      try { val = tomlValue(valueText); break } catch (error) {
+        if (index + 1 >= lines.length) throw error
+        line += lines[++index]
+        valueText += '\n' + lines[index].replace(/\r?\n$/, '')
+      }
+    }
+    const path = [...section, ...keys]
+    if (path.length === 1 && path[0] === 'mcp_servers') unmanagedForm = true
+    let registrationPath = path
+    let registrationValue = val
+    if (path.length === 1 && path[0] === 'mcp_servers' && val && typeof val === 'object' && Object.hasOwn(val, 't3-usage-monitor')) {
+      registrationPath = ['mcp_servers', 't3-usage-monitor']
+      registrationValue = val['t3-usage-monitor']
+    }
+    if (registrationPath[0] === 'mcp_servers' && registrationPath[1] === 't3-usage-monitor') {
+      if (!(section[0] === 'mcp_servers' && section[1] === 't3-usage-monitor' && keys.length === 1)) unmanagedForm = true
+      const subpath = registrationPath.slice(2)
+      if (!subpath.length) {
+        if (Object.hasOwn(config.mcpServers, 't3-usage-monitor')) throw new Error('Invalid TOML configuration')
+        config.mcpServers['t3-usage-monitor'] = registrationValue
+      } else {
+        let target = config.mcpServers['t3-usage-monitor'] ??= {}
+        for (const key of subpath.slice(0, -1)) {
+          if (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('Invalid TOML configuration')
+          target = target[key] ??= {}
+        }
+        const key = subpath.at(-1)
+        if (!target || typeof target !== 'object' || Array.isArray(target) || Object.hasOwn(target, key)) throw new Error('Invalid TOML configuration')
+        Object.defineProperty(target, key, {value: registrationValue, enumerable: true, writable: true, configurable: true})
+      }
+    }
+    offset += line.length
+  }
+  for (const item of sections) if (item.keys[0] === 'mcp_servers' && item.keys[1] === 't3-usage-monitor') config.mcpServers['t3-usage-monitor'] ??= {}
+  return {config, sections, unmanagedForm}
+}
+
+export function updateTomlRegistration(text, parsed, entry) {
+  const managed = parsed.sections.filter(s => s.keys[0] === 'mcp_servers' && s.keys[1] === 't3-usage-monitor')
+  let result = '', cursor = 0
+  for (const section of managed) { result += text.slice(cursor, section.start); cursor = section.end }
+  result += text.slice(cursor)
+  if (!entry) return result
+  const quote = value => JSON.stringify(value)
+  const block = `[mcp_servers.t3-usage-monitor]\ncommand = ${quote(entry.command)}\nargs = [${entry.args.map(quote).join(', ')}]\n\n[mcp_servers.t3-usage-monitor.env]\n${Object.entries(entry.env).map(([key, value]) => `${key} = ${quote(value)}`).join('\n')}\n`
+  return result + (result && !result.endsWith('\n') ? '\n' : '') + (result && !result.endsWith('\n\n') ? '\n' : '') + block
+}
+
 async function main(args) {
   const options = {apply: false, remove: false, diagnose: false, force: false}
   for (let i = 0; i < args.length; i++) {
@@ -66,8 +264,11 @@ async function main(args) {
     else throw new Error('Invalid argument')
   }
   if (!options.config || (options.apply && options.dryrun) || (options.remove && options.diagnose)) throw new Error('Provide --config and choose compatible options')
-  let config
-  try { config = JSON.parse(await readFile(options.config, 'utf8')) } catch (error) { if (error.code === 'ENOENT') config = {}; else throw new Error('Unable to read JSON configuration') }
+  const isToml = /\.toml$/i.test(options.config)
+  let config, text = '', parsed, missing = false
+  try { text = await readFile(options.config, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error; missing = true }
+  if (isToml) { parsed = parseTomlRegistration(text); config = parsed.config }
+  else { try { config = missing ? {} : JSON.parse(text) } catch { throw new Error('Unable to read JSON configuration') } }
   if (!config || Array.isArray(config) || typeof config !== 'object' || (config.mcpServers != null && (typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers)))) throw new Error('Invalid JSON configuration')
   if (options.diagnose) {
     const result = diagnoseRegistration(config, {expectedScopes: options.scopes ? list(options.scopes) : defaults})
@@ -83,8 +284,13 @@ async function main(args) {
     result = applyRegistration(config, entry, {force: options.force})
   }
   if (!result.ok) { console.error('Registration conflict; review the existing entry before using --force.'); process.exitCode = 1; return }
-  if (options.apply && result.action !== 'unchanged') await writeFile(options.config, JSON.stringify(result.config, null, 2) + '\n', {encoding: 'utf8', mode: 0o600})
+  if (options.apply && result.action !== 'unchanged') {
+    if (isToml && parsed.unmanagedForm) throw new Error('Cannot modify an inline or dotted TOML registration; edit it manually.')
+    const nextText = isToml ? updateTomlRegistration(text, parsed, result.config.mcpServers?.['t3-usage-monitor']) : JSON.stringify(result.config, null, 2) + '\n'
+    if (isToml) parseTomlRegistration(nextText)
+    await writeFile(options.config, nextText, {encoding: 'utf8', mode: 0o600})
+  }
   console.log(`${options.apply ? 'Applied' : 'Dry run'}: ${result.action}. Start a fresh session after a change.`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).catch(() => { console.error('Registration failed; check arguments and configuration.'); process.exitCode = 1 })
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).catch(error => { console.error(error.message === 'Invalid TOML configuration' ? 'Invalid TOML configuration.' : error.message.startsWith('Cannot modify') ? error.message : 'Registration failed; check arguments and configuration.'); process.exitCode = 1 })

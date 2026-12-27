@@ -1,7 +1,13 @@
 # Contributing
 
-Check existing issues and pull requests before proposing a change. Request a task in its GitHub issue and wait for a maintainer to confirm the assignment before starting. Link the issue in your pull request and explain the outcome, dependencies, risks and reproduction steps.
+Thank you for helping improve T3 Usage Monitor. Please describe your change and complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) when opening a pull request. Contributions are subject to the [Apache 2.0 license](LICENSE).
 
-Run `npm test`, `npm run check`, and `python scripts/package.py` locally. Record each command and exit code in the pull request. Keep changes focused and preserve the Custom Frontend trust boundary: do not add unauthorized network access, telemetry, host APIs, or access to private conversations.
+Before submitting, run the following checks from the repository root:
 
-Every pull request requires independent AI or maintainer review tied to the exact reviewed HEAD. Provide a review reference and the full SHA; maintainers verify the evidence and assess security, permissions and test changes.
+```sh
+npm run check
+node scripts/verify-privacy.mjs
+python scripts/monitor_contracts.py
+```
+
+Please explain any failing checks and include steps to reproduce the behavior your change addresses.

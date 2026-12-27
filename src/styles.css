@@ -20,11 +20,11 @@
 [data-chat-header] > :is([data-usage-monitor-slot],.tm-header-dock) {
   display:flex;align-items:center;justify-content:flex-end;align-self:center;container-type:inline-size;
   margin-left:auto;margin-right:var(--tm-controls-inset,6rem);
-  flex:0 1 min(58%,740px);min-width:0;max-width:calc(100% - var(--tm-controls-inset,6rem) - 48px)
+  flex:0 1 min(58%,740px);min-width:0;max-width:calc(100% - var(--tm-controls-inset,6rem) - 48px);contain:layout;overflow:hidden
 }
 [data-chat-header] > :is([data-usage-monitor-slot],.tm-header-dock):empty {display:none}
 .tm-shell.tm-docked {
-  position:static;margin:0;max-width:100%;min-width:0;
+  position:static;margin:0;max-width:100%;min-width:0;overflow:hidden;
   -webkit-app-region:no-drag;app-region:no-drag
 }
 .tm-docked .tm-bar,.tm-docked .tm-bar .tm-chip {flex-wrap:nowrap;white-space:nowrap}
@@ -119,6 +119,8 @@
 .tm-chart .tm-bars {gap:clamp(1px,.65cqw,5px);height:145px;align-items:end;margin:14px 0 8px;background:repeating-linear-gradient(to top,var(--stroke) 0 1px,transparent 1px 25%)}
 .tm-bars div {flex:1;background:linear-gradient(#72dfc5,#338d80);border-radius:4px 4px 0 0}
 .tm-bars div:hover {background:var(--purple)}
+.tm-light .tm-bars div {background:linear-gradient(#0a6b50,#07594a)}
+.tm-light .tm-bars div:hover {background:var(--purple)}
 .tm-report .tm-model {padding-top:12px;justify-content:start}
 .tm-model span:first-child {width:8px;height:8px;border-radius:3px;flex:none}
 .tm-model strong {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

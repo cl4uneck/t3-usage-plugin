@@ -64,7 +64,7 @@ export function Settings({drivers,prefs,setPrefs,lang,currentVersion,updates,bui
     <UpdateSettings {...{t,updates,currentVersion,builtForT3Version}}/>
     <div>
       <button ref={dragBtnRef} onClick={onDrag}><Move size={15}/>{t.dragMode}</button>
-      <button disabled={prefs.position===null} onClick={()=>setPrefs({position:null})}><RotateCcw size={14}/>{t.resetPosition}</button>
+      <button disabled={prefs.position===null} onClick={()=>{dragBtnRef?.current?.focus();setPrefs({position:null})}}><RotateCcw size={14}/>{t.resetPosition}</button>
     </div>
     <div>{t.size}
       <div className="tm-segment" role="group" aria-label={t.size}>
