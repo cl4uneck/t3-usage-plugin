@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.9.4]
+
+- Fixed the docked chat header bar overlapping protruding titlebar controls such as **Maximize panel** by measuring interactive descendants of fixed titlebar containers and preserving an 8 px gap.
+- Improved Light theme muted-text contrast on tinted surfaces, including inactive segment buttons, badges, and section labels, above WCAG AA 4.5:1 across all screens while preserving native theme tokens.
+- Fixed `scripts/register-mcp.mjs --remove --apply` to avoid leaving extra blank lines after repeated TOML apply/remove cycles while keeping unrelated trailing comments intact.
+
 ## [0.9.3]
 
 - Fixed the docked header bar overlapping right-side chat header controls such as **Maximize panel**, and reduced header resize-observer work during streaming messages.

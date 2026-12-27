@@ -74,7 +74,7 @@ test('Codex TOML registration preserves other sections, handles conflicts and re
     const original = '# Codex settings\nmodel = "example"\n\n[mcp_servers.other]\ncommand = "other" # keep\n'
     await writeFile(config, original)
     const run = (...args) => { const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'}); if (result.status === 0 && args.includes('--apply')) validToml(readFileSync(config, 'utf8')); return result }
-    const options = ['--mcp-entry', 'D:\\t3-usage-plugin\\daemon\\mcp.js', '--ipc-path', 'D:\\pipe\\"socket"']
+    const options = ['--mcp-entry', 'Z:\\example\\daemon\\mcp.js', '--ipc-path', 'D:\\pipe\\"socket"']
     assert.equal(JSON.parse(run('--diagnose').stdout).registered, false)
     assert.match(run(...options, '--dry-run').stdout, /added/)
     assert.equal(await readFile(config, 'utf8'), original)
@@ -208,4 +208,31 @@ test('registration equality ignores object key order', () => {
   const value = entry()
   const config = {mcpServers: {'t3-usage-monitor': {env: {...value.env}, args: value.args, command: value.command}}}
   assert.equal(detectRegistrationConflict(config, value).conflict, false)
+})
+
+test('TOML apply and remove preserve trailing bytes across two cycles', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-toml-cycles-'))
+  try {
+    const config = join(dir, 'config.toml')
+    for (const original of ['# comment\n[projects.example]\ntrust_level = "trusted"\n', '[project]\r\nname = "example"\r\n', '[project]\nname = "example"\n\n']) {
+      await writeFile(config, original)
+      for (let cycle = 0; cycle < 2; cycle++) {
+        for (const args of [['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket', '--apply'], ['--remove', '--apply']]) {
+          const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'})
+          assert.equal(result.status, 0, result.stderr)
+          validToml(await readFile(config, 'utf8'))
+        }
+        assert.equal(await readFile(config, 'utf8'), original)
+      }
+    }
+    for (const trailing of ['\n# Keep this unrelated reminder\n', '\n# Keep this unrelated reminder']) {
+      await writeFile(config, '[project]\nname = "example"\n')
+      assert.equal(spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket', '--apply'], {encoding: 'utf8'}).status, 0)
+      await writeFile(config, (await readFile(config, 'utf8')) + trailing)
+      assert.equal(spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--remove', '--apply'], {encoding: 'utf8'}).status, 0)
+      const after = await readFile(config, 'utf8')
+      assert.ok(after.includes('# Keep this unrelated reminder'))
+      validToml(after)
+    }
+  } finally { await rm(dir, {recursive: true, force: true}) }
 })

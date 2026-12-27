@@ -56,6 +56,13 @@ function constrain({x,y},{width,height},element,minY) {
   return {x:Math.min(limit,Math.max(-limit,x)),y:Math.max(minY,Math.min(y,Math.max(minY,Math.min(minY+140,height-rect.height-16))))}
 }
 
+function outOfFlow(control,header) {
+  if(!header.contains(control)||control.closest('[data-workspace-titlebar-controls]'))return true
+  for(let node=control;node&&node!==header;node=node.parentElement)
+    if(['fixed','absolute'].includes(getComputedStyle(node).position))return true
+  return false
+}
+
 function usePlacement(shell,position,setPrefs,dragMode,inHost) {
   const [screen,resize]=useState(()=>typeof window==='undefined'?{width:1024,height:768}:viewport())
   const [draft,move]=useState(null)
@@ -74,10 +81,14 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
       const rect=header.getBoundingClientRect()
       const right=rect.right-parseFloat(getComputedStyle(header).paddingRight)
       const inset=controls.reduce((space,control)=>{
-        const box=control.getBoundingClientRect()
-        return box.width>0&&box.bottom>rect.top&&box.top<rect.bottom&&box.right>rect.left&&
-          (control.matches('[data-workspace-titlebar-controls]')||box.left>=rect.left+rect.width*0.45)
-          ?Math.max(space,right-box.left+8):space
+        const nodes=control.matches('[data-workspace-titlebar-controls]')
+          ?[control,...control.querySelectorAll('button,[role=button],a,[tabindex]')]:[control]
+        return nodes.reduce((value,node)=>{
+          const box=node.getBoundingClientRect(),style=getComputedStyle(node)
+          return box.width>0&&box.height>0&&style.visibility==='visible'&&style.display!=='none'&&
+            box.bottom>rect.top&&box.top<rect.bottom&&box.right>rect.left&&
+            box.left>=rect.left+rect.width*0.45?Math.max(value,right-box.left+8):value
+        },space)
       },0)
       slot.style.setProperty('--tm-controls-inset',Math.ceil(inset)+'px')
       setDockWidth(slot.clientWidth)
@@ -100,7 +111,7 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
         if(control.matches('[data-workspace-titlebar-controls]'))return true
         const box=control.getBoundingClientRect()
         return box.width>0&&box.height>0&&box.bottom>rect.top&&box.top<rect.bottom&&
-          box.left>=rect.left+rect.width*0.45&&(!header.contains(control)||['fixed','absolute'].includes(getComputedStyle(control).position))
+          box.left>=rect.left+rect.width*0.45&&outOfFlow(control,header)
       })
       slot=docking&&header?header.querySelector('[data-usage-monitor-slot]'):null
       if(slot||fallback?.parentElement!==header){
@@ -133,7 +144,7 @@ function usePlacement(shell,position,setPrefs,dragMode,inHost) {
         if(!control.matches('button,[role=button]')||!header)return false
         const rect=header.getBoundingClientRect(),box=control.getBoundingClientRect()
         return box.width>0&&box.height>0&&box.bottom>rect.top&&box.top<rect.bottom&&box.left>=rect.left+rect.width*0.45&&
-          (!header.contains(control)||['fixed','absolute'].includes(getComputedStyle(control).position))
+          outOfFlow(control,header)
       }
       if(check(node))return true
       const walker=document.createTreeWalker(node,NodeFilter.SHOW_ELEMENT,{acceptNode:child=>

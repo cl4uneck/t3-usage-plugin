@@ -18,12 +18,12 @@ async function fixture(t,sibling=false) {
   const page=await browser.newPage({viewport:{width:1100,height:780}})
   page.setDefaultTimeout(5000)
   await page.route('https://qa.test/',route=>route.fulfill({contentType:'text/html',body:`<!doctype html><html><head><style>
-  html {color-scheme:light;--popover:#fff;--card:#f5f6f8;--foreground:#18181b;--muted-foreground:#52525b;--border:#e4e4e7}
+  html {color-scheme:light;--popover:#fff;--card:#ffffff;--foreground:#18181b;--muted-foreground:#71717b;--border:#e4e4e7}
   html.dark {color-scheme:dark;--popover:#18181b;--card:#242428;--foreground:#fafafa;--muted-foreground:#b0b0b8;--border:#3f3f46}
   body {margin:0;--workspace-topbar-height:40px} header {display:flex;width:${sibling?'854':'970'}px;height:40px;align-items:center}
   #title {flex:1;min-width:0} #max {width:28px;height:40px;${sibling===true?'flex:none':sibling==='overlap'?'':'position:fixed;left:826px;top:0'}}
   [data-workspace-titlebar-controls] {position:fixed;left:858px;top:0;width:112px;height:40px}
-  </style></head><body><header data-chat-header><div id="title">Title</div><div data-usage-monitor-slot></div>${sibling===true?'<button id="max">Max</button>':''}</header>
+  </style></head><body><header data-chat-header><div id="title">Title</div><div data-usage-monitor-slot></div>${sibling===true?'<button id="max">Max</button>':sibling==='child'?'<div data-workspace-titlebar-controls><button id="max" style="position:relative;left:-32px" aria-label="Maximize panel">Max</button></div>':''}</header>
   ${sibling==='overlap'?'<div style="position:absolute;left:826px;top:0"><button id="max">Max</button></div>':sibling?'':'<button id="max">Max</button>'}<div data-workspace-titlebar-controls></div><textarea aria-label="Chat"></textarea><div id="root"></div></body></html>`}))
   await page.goto('https://qa.test/')
   await page.addStyleTag({path:'src/styles.css'})
@@ -43,12 +43,19 @@ async function fixture(t,sibling=false) {
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 
 test('QA-01: floating and flex header buttons do not overlap the dock',async t=>{
-  for(const sibling of [false,true,'overlap']) {
+  for(const sibling of [false,true,'overlap','child']) {
     const page=await fixture(t,sibling)
     await page.evaluate(()=>{const left=document.createElement('button');left.id='left-control';left.style.cssText='position:fixed;left:16px;top:8px;width:32px;height:24px';document.body.append(left)})
     await page.waitForTimeout(100)
     const dock=await page.locator('.tm-docked').boundingBox(), max=await page.locator('#max').boundingBox()
     assert.ok(dock.width>100,JSON.stringify({dock,max}))
+    if(sibling==='child') {
+      assert.equal(max.x,826)
+      assert.ok(dock.x+dock.width<=818,JSON.stringify({dock,max}))
+      await page.locator('#max').evaluate(el=>el.addEventListener('click',()=>window.maxClicked=true))
+      await page.mouse.click(840,20)
+      assert.equal(await page.evaluate(()=>window.maxClicked),true)
+    }
     assert.ok(dock.x+dock.width<=max.x || max.x+max.width<=dock.x,JSON.stringify({dock,max}))
     assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.id,{x:max.x+max.width/2,y:20}),'max')
     await page.close()
@@ -96,6 +103,45 @@ test('QA-02: theme follows the host and light text has contrast',async t=>{
   assert.equal(await page.evaluate(()=>themeListenerCount()),1)
   await page.evaluate(()=>unmount())
   assert.equal(await page.evaluate(()=>themeListenerCount()),0)
+})
+
+test('QA-02: visible text meets contrast on all screens in both themes',async t=>{
+  const page=await fixture(t)
+  await page.locator('.tm-docked .tm-chip').first().click()
+  const check=async label=>{
+    const failures=await page.locator('.tm-overlay').evaluate(root=>{
+      const rgba=value=>{
+        const match=value.match(/[\d.]+/g)
+        if(!match)return [0,0,0,0]
+        const nums=match.map(Number)
+        return value.startsWith('color(srgb')?[nums[0]*255,nums[1]*255,nums[2]*255,nums[3]??1]:nums
+      }
+      const blend=(fg,bg)=>fg.slice(0,3).map((v,i)=>v*(fg[3]??1)+bg[i]*(1-(fg[3]??1)))
+      const lum=color=>color.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0)
+      const lowRatio=(fgCss,bgCss)=>{const bg=blend(rgba(bgCss),[255,255,255]),fg=blend(rgba(fgCss),bg),a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)}
+      if(lowRatio('color(srgb 0.443 0.443 0.482)','rgb(238, 240, 245)')>=4.5)throw new Error('srgb contrast normalization broken')
+      return [...root.querySelectorAll('*')].filter(el=>[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&el.checkVisibility({visibilityProperty:true,opacityProperty:true})&&!el.closest(':disabled,[aria-disabled=true]')).flatMap(el=>{
+        let bg=[255,255,255],chain=[]
+        for(let node=el;node;node=node.parentElement)chain.push(rgba(getComputedStyle(node).backgroundColor))
+        for(const color of chain.reverse())bg=blend(color,bg)
+        const fg=blend(rgba(getComputedStyle(el).color),bg),a=lum(fg),b=lum(bg),ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05)
+        return ratio<4.5?[{text:el.textContent.trim().slice(0,80),ratio,color:getComputedStyle(el).color,bg}]:[]
+      })
+    })
+    assert.deepEqual(failures,[],label+' '+JSON.stringify(failures))
+  }
+  for(const theme of ['light','dark']) {
+    await page.evaluate(value=>{document.documentElement.className=value},theme)
+    await page.waitForFunction(value=>document.querySelector('.tm-overlay').classList.contains('tm-'+value),theme)
+    for(const tab of ['overview','accounts','history','agents','report']) {
+      await page.locator('[data-tab='+tab+']').click()
+      await page.mouse.move(1000,700)
+      await check(theme+' '+tab)
+    }
+    await button(page,'Settings').click()
+    await check(theme+' settings')
+    await button(page,'Close').click()
+  }
 })
 
 test('QA-03: reset retains focus and Escape returns to the editor',async t=>{

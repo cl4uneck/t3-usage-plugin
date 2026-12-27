@@ -240,6 +240,10 @@ export function parseTomlRegistration(text) {
     }
     offset += line.length
   }
+  if (current && current.keys[0] === 'mcp_servers' && current.keys[1] === 't3-usage-monitor') {
+    const trailing = /(?:(?<=\n)|^)(?:[ \t]*(?:#[^\r\n]*)?\r?\n|[ \t]*#[^\r\n]*)+$/.exec(text.slice(current.start, text.length))
+    if (trailing && trailing[0].includes('#')) current.end = current.start + trailing.index
+  }
   for (const item of sections) if (item.keys[0] === 'mcp_servers' && item.keys[1] === 't3-usage-monitor') config.mcpServers['t3-usage-monitor'] ??= {}
   return {config, sections, unmanagedForm}
 }
@@ -247,12 +251,17 @@ export function parseTomlRegistration(text) {
 export function updateTomlRegistration(text, parsed, entry) {
   const managed = parsed.sections.filter(s => s.keys[0] === 'mcp_servers' && s.keys[1] === 't3-usage-monitor')
   let result = '', cursor = 0
-  for (const section of managed) { result += text.slice(cursor, section.start); cursor = section.end }
+  for (const section of managed) {
+    const between = text.slice(cursor, section.start)
+    result += cursor && /^\s*$/.test(between) ? '' : between
+    cursor = section.end
+  }
   result += text.slice(cursor)
   if (!entry) return result
   const quote = value => JSON.stringify(value)
   const block = `[mcp_servers.t3-usage-monitor]\ncommand = ${quote(entry.command)}\nargs = [${entry.args.map(quote).join(', ')}]\n\n[mcp_servers.t3-usage-monitor.env]\n${Object.entries(entry.env).map(([key, value]) => `${key} = ${quote(value)}`).join('\n')}\n`
-  return result + (result && !result.endsWith('\n') ? '\n' : '') + (result && !result.endsWith('\n\n') ? '\n' : '') + block
+  const newline = text.includes('\r\n') ? '\r\n' : '\n'
+  return result + (result && !result.endsWith('\n') ? newline : '') + block.replaceAll('\n', newline)
 }
 
 async function main(args) {

@@ -49,6 +49,7 @@
   --green:#0a6b50;--purple:#5235c2;--cyan:#07599e;--orange:#964900;--danger-color: var(--destructive, #b41d2e);
   --hover:#1519220c;--track:#dce1ea;--segment:#eef0f5;--pressed:#fff;color-scheme:light
 }
+.tm-light {--sub: color-mix(in srgb, var(--muted-foreground, #4a5365) 70%, var(--foreground, #151922))}
 .t3-monitor * {box-sizing:border-box}
 .t3-monitor :where(h2,p,nav,section,main,header,footer,button) {margin:0;padding:0}
 .t3-monitor :is(button,select) {font:inherit;color:inherit;letter-spacing:inherit;cursor:pointer;border:0;background:transparent;white-space:nowrap}
