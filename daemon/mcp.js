@@ -9,9 +9,14 @@ import {invokeMcpTool, listVisibleMcpTools, toContractResponse} from '../core/pr
 const {tools} = JSON.parse(readFileSync(new URL('../docs/api/mcp-tools.json', import.meta.url), 'utf8'))
 const {version: packageVersion} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const catalog = new Map(tools.map(tool => [tool.name, tool]))
-const revisions = ['2024-11-05', '2025-03-26']
+const revisions = ['2024-11-05', '2025-03-26', '2025-11-25', '2026-07-28']
+const modernRevision = '2026-07-28'
+// MCP 2026-07-28 reserved _meta keys.
+const versionKey = 'io.modelcontextprotocol/protocolVersion'
+const serverInfoKey = 'io.modelcontextprotocol/serverInfo'
+const serverInfo = {name:'t3-usage-monitor', version:packageVersion}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const error = (code, message) => ({error:{code, message}})
+const error = (code, message, data) => ({error:{code, message, ...(data === undefined ? {} : {data})}})
 const forbidden = () => error(-32003, 'Forbidden')
 const failure = text => ({result:{isError:true, content:[{type:'text', text}]}})
 
@@ -202,12 +207,48 @@ export function createMcpServer({getSnapshot, getPermissions, onRevoked, protoco
     finish()
   }
 
+  // MCP 2026-07-28: every request may carry its own revision. Validate it
+  // before any permission check, snapshot read or tool execution.
+  const capsKey = 'io.modelcontextprotocol/clientCapabilities'
   async function request(method, params, signal) {
+    let modern = false
+    if (method !== 'initialize') {
+      const meta = params._meta
+      if (meta !== undefined && !object(meta)) return error(-32602, 'Invalid params')
+      const requested = meta?.[versionKey]
+      if (requested !== undefined) {
+        if (typeof requested !== 'string') return error(-32602, 'Invalid params')
+        if (!revisions.includes(requested)) return error(-32022, 'Unsupported protocol version',
+          {supported:[...revisions], requested:requested.slice(0, 64)})
+        modern = requested >= modernRevision
+      }
+      if (modern && !object(meta[capsKey])) return error(-32602, 'Invalid params')
+    }
+    let response
+    try { response = await handle(method, params, signal) }
+    catch (err) {
+      if (!modern) throw err
+      if (isRevoked(err)) revoke()
+      response = failure('UNAVAILABLE Check the local publisher.')
+    }
+    if (!modern || !response.result) return response
+    // Visible tools follow live permissions, so clients must not reuse a list.
+    const cache = method === 'tools/list' ? {ttlMs:0, cacheScope:'private'} : {}
+    return {result:{resultType:'complete', ...cache, ...response.result,
+      _meta:{...response.result._meta, [serverInfoKey]:serverInfo}}}
+  }
+
+  async function handle(method, params, signal) {
     if (method === 'initialize') {
       const preferred = revisions.includes(protocolVersion) ? protocolVersion : revisions.at(-1)
       const version = revisions.includes(params.protocolVersion) ? params.protocolVersion : preferred
-      return {result:{protocolVersion:version, serverInfo:{name:'t3-usage-monitor', version:packageVersion},
-        capabilities:{tools:{listChanged:true}}}}
+      return {result:{protocolVersion:version, serverInfo, capabilities:{tools:{listChanged:true}}}}
+    }
+    if (method === 'server/discover') {
+      // Static and free of caller data. Never reads a snapshot.
+      return {result:{resultType:'complete', supportedVersions:[...revisions],
+        capabilities:{tools:{}}, ttlMs:300_000, cacheScope:'public',
+        _meta:{[serverInfoKey]:serverInfo}}}
     }
     if (method === 'ping') return {result:{}}
     if (method !== 'tools/list' && method !== 'tools/call') return error(-32601, 'Method not found')

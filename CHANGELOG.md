@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.0.0]
+
+- Released the stable Custom Frontend for T3 Code 0.1.18, with a default polling interval of 30 seconds.
+- Improved HTTP 429 handling with `Retry-After` and added the `--source-build` installer option.
+- Added MCP protocol support for `2026-07-28` and `2025-11-25`, `server/discover`, and Codex TOML configuration.
+- Passed 281/281 checks, verified the live Windows desktop, and verified CI on Ubuntu, macOS, and Windows.
+- Kept the pop-out window disabled by default due to Electron picture-in-picture limitations. Live desktop verification on Linux and macOS remains outstanding.
+
 ## [0.9.4]
 
 - Fixed the docked chat header bar overlapping protruding titlebar controls such as **Maximize panel** by measuring interactive descendants of fixed titlebar containers and preserving an 8 px gap.

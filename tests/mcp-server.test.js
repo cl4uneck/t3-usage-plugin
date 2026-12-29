@@ -54,7 +54,7 @@ function session(t, options = {}) {
   return {input, output, server, received, send, take, ask}
 }
 
-for (const [protocolVersion, framed] of [['2024-11-05', true], ['2025-03-26', false]]) {
+for (const [protocolVersion, framed] of [['2024-11-05', true], ['2025-03-26', false], ['2025-11-25', false]]) {
   test('stdio negotiation, scoped discovery and all nine projections for ' + protocolVersion, async t => {
     let permissions = minimal
     const snapshot = buildContractFixture()
@@ -262,4 +262,133 @@ test('revocation is terminal during retry, in flight, and on IPC authorization f
     assert.equal(events, 1)
     assert.equal(calls, 1)
   }
+})
+
+for (const protocolVersion of ['2025-11-25', '2026-07-28']) {
+  test('initialize negotiates the requested revision ' + protocolVersion, async t => {
+    const client = session(t)
+    const init = await client.ask(rpc('initialize', {protocolVersion, capabilities:{},
+      clientInfo:{name:'client', version:'1'}}, 1))
+    assert.deepEqual(init.result, {protocolVersion, serverInfo:{name:'t3-usage-monitor', version:packageVersion},
+      capabilities:{tools:{listChanged:true}}})
+  })
+}
+
+test('initialize falls back to a supported revision for unknown or missing revisions', async t => {
+  const supported = ['2024-11-05', '2025-03-26', '2025-11-25', '2026-07-28']
+  const client = session(t)
+  for (const [id, params] of [[1, {protocolVersion:'2099-01-01'}], [2, {protocolVersion:'unsupported'}], [3, {}]]) {
+    const {result} = await client.ask(rpc('initialize', params, id))
+    assert.ok(supported.includes(result.protocolVersion))
+    assert.equal(result.protocolVersion, '2025-03-26')
+  }
+})
+
+const versionKey = 'io.modelcontextprotocol/protocolVersion'
+const serverInfoKey = 'io.modelcontextprotocol/serverInfo'
+const revisions = ['2024-11-05', '2025-03-26', '2025-11-25', '2026-07-28']
+const serverInfo = {name:'t3-usage-monitor', version:packageVersion}
+const modernMeta = (version = '2026-07-28') => ({[versionKey]:version,
+  'io.modelcontextprotocol/clientInfo':{name:'client', version:'1'}, 'io.modelcontextprotocol/clientCapabilities':{}})
+
+test('server/discover returns the 2026-07-28 schema without secrets or a snapshot read', async t => {
+  let reads = 0
+  const client = session(t, {getSnapshot() { reads++ }})
+  const {result} = await client.ask(rpc('server/discover', {}, 1))
+  assert.deepEqual(result, {resultType:'complete', supportedVersions:revisions,
+    capabilities:{tools:{}}, ttlMs:300000, cacheScope:'public', _meta:{[serverInfoKey]:serverInfo}})
+  assert.ok(Number.isSafeInteger(result.ttlMs) && result.ttlMs > 0)
+  assert.equal(reads, 0)
+  assert.doesNotMatch(JSON.stringify(result), /token|secret|password|path/i)
+  assert.deepEqual((await client.ask(rpc('server/discover', {_meta:{}}, 2))).result, result)
+  assert.deepEqual((await client.ask(rpc('server/discover', {_meta:modernMeta()}, 3))).result, result)
+  assert.equal(reads, 0)
+})
+
+test('per-request 2026-07-28 tools/list and tools/call succeed with spec metadata', async t => {
+  const snapshot = buildContractFixture()
+  let reads = 0
+  const client = session(t, {getSnapshot() { reads++; return snapshot }})
+  const listed = await client.ask(rpc('tools/list', {_meta:modernMeta()}, 1))
+  assert.deepEqual(listed.result.tools.map(tool => tool.name), core)
+  assert.equal(listed.result.resultType, 'complete')
+  assert.equal(listed.result.ttlMs, 0)
+  assert.equal(listed.result.cacheScope, 'private')
+  assert.deepEqual(listed.result._meta, {[serverInfoKey]:serverInfo})
+  assert.equal(reads, 0)
+  const args = examples[core[0]].arguments
+  const expected = invokeMcpTool(core[0], args, snapshot, minimal)
+  const {result} = await client.ask(rpc('tools/call', {name:core[0], arguments:args, _meta:modernMeta()}, 2))
+  assert.equal(reads, 1)
+  assert.equal(result.resultType, 'complete')
+  assert.deepEqual(result._meta, {[serverInfoKey]:serverInfo})
+  assert.deepEqual(result.structuredContent, toContractResponse(expected))
+  assert.deepEqual((await client.ask(rpc('ping', {_meta:modernMeta()}, 3))).result,
+    {resultType:'complete', _meta:{[serverInfoKey]:serverInfo}})
+  // Legacy requests are unchanged.
+  const legacy = await client.ask(rpc('tools/list', {}, 4))
+  assert.deepEqual(Object.keys(legacy.result), ['tools'])
+})
+
+test('unsupported per-request revisions return -32022 before any snapshot read', async t => {
+  let reads = 0, permissionReads = 0
+  const client = session(t, {getSnapshot() { reads++ }, getPermissions() { permissionReads++; return minimal }})
+  const requests = [
+    ['tools/call', {name:core[0], arguments:examples[core[0]].arguments}], ['tools/list', {}],
+    ['server/discover', {}], ['ping', {}], ['unknown/method', {}]
+  ]
+  let id = 0
+  for (const requested of ['2099-01-01', '1900-01-01', '2026-07-29', '']) {
+    for (const [method, params] of requests) {
+      const response = await client.ask(rpc(method, {...params, _meta:modernMeta(requested)}, ++id))
+      assert.deepEqual(response.error, {code:-32022, message:'Unsupported protocol version',
+        data:{supported:revisions, requested}}, method)
+      assert.equal(response.result, undefined)
+    }
+  }
+  const long = (await client.ask(rpc('tools/list', {_meta:{[versionKey]:'9'.repeat(500)}}, ++id))).error
+  assert.equal(long.code, -32022)
+  assert.equal(long.data.requested.length, 64)
+  for (const bad of [20260728, null, {}, ['2026-07-28']]) {
+    const response = await client.ask(rpc('tools/list', {_meta:{[versionKey]:bad}}, ++id))
+    assert.equal(response.error.code, -32602)
+  }
+  assert.equal((await client.ask(rpc('tools/list', {_meta:'2026-07-28'}, ++id))).error.code, -32602)
+  assert.equal(reads, 0)
+  assert.equal(permissionReads, 0)
+})
+
+test('per-request legacy revisions in _meta keep legacy result shapes', async t => {
+  const client = session(t)
+  for (const [i, version] of ['2024-11-05', '2025-03-26', '2025-11-25'].entries()) {
+    const {result} = await client.ask(rpc('tools/list', {_meta:modernMeta(version)}, i + 1))
+    assert.deepEqual(Object.keys(result), ['tools'])
+  }
+})
+
+test('2026-07-28 requests need object clientCapabilities before any read', async t => {
+  let reads = 0, permissionReads = 0
+  const client = session(t, {getSnapshot() { reads++ }, getPermissions() { permissionReads++; return minimal }})
+  let id = 0
+  for (const caps of [undefined, null, [], false, 'x', 1]) {
+    const meta = {...modernMeta()}
+    if (caps === undefined) delete meta['io.modelcontextprotocol/clientCapabilities']
+    else meta['io.modelcontextprotocol/clientCapabilities'] = caps
+    for (const [method, params] of [['server/discover', {}], ['tools/list', {}], ['tools/call', {name:core[0], arguments:examples[core[0]].arguments}], ['ping', {}]]) {
+      const response = await client.ask(rpc(method, {...params, _meta:meta}, ++id))
+      assert.equal(response.error.code, -32602)
+      assert.equal(response.error.message, 'Invalid params')
+    }
+  }
+  assert.equal(reads, 0)
+  assert.equal(permissionReads, 0)
+})
+
+test('rejected snapshot on 2026-07-28 tools/call keeps modern formatting', async t => {
+  const client = session(t, {getSnapshot() { return Promise.reject(new Error('private diagnostic')) }})
+  const {result} = await client.ask(rpc('tools/call', {name:core[0], arguments:examples[core[0]].arguments, _meta:modernMeta()}, 1))
+  assert.equal(result.isError, true)
+  assert.equal(result.resultType, 'complete')
+  assert.deepEqual(result._meta['io.modelcontextprotocol/serverInfo'], serverInfo)
+  assert.doesNotMatch(JSON.stringify(result), /private diagnostic/)
 })

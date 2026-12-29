@@ -125,8 +125,60 @@ function detectVersion() {
 async function get(url) {
   const res = await fetch(url, {redirect: 'follow', signal: AbortSignal.timeout(300000)})
   if (new URL(res.url).protocol !== 'https:') throw new Error('Refusing insecure download redirect')
+  if (res.status === 429) throw new Error(rateLimitMessage(url, res.headers.get('retry-after')))
   if (!res.ok) throw new Error('Download failed (' + res.status + '): ' + url)
   return res
+}
+
+const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const fullWeekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const day3 = weekdays.join('|')
+const mon3 = monthNames.join('|')
+const time2 = '(\\d{2}):(\\d{2}):(\\d{2})'
+// RFC 9110 HTTP-date: IMF-fixdate, obsolete RFC 850 and asctime. Each is matched strictly and
+// built with Date.UTC, so Date.parse never sees untrusted text and rolled-over dates are rejected.
+const httpDates = [
+  [new RegExp('^(' + day3 + '), (\\d{2}) (' + mon3 + ') (\\d{4}) ' + time2 + ' GMT$'),
+    m => [m[1], m[4], m[3], m[2], m[5], m[6], m[7]]],
+  [new RegExp('^(' + fullWeekdays.join('|') + '), (\\d{2})-(' + mon3 + ')-(\\d{2}) ' + time2 + ' GMT$'),
+    m => {
+      // Two-digit years more than 50 years ahead belong to the past century.
+      let year = 2000 + Number(m[4])
+      if (year > new Date().getUTCFullYear() + 50) year -= 100
+      return [m[1].slice(0, 3), year, m[3], m[2], m[5], m[6], m[7]]
+    }],
+  [new RegExp('^(' + day3 + ') (' + mon3 + ') ([ \\d]\\d) ' + time2 + ' (\\d{4})$'),
+    m => [m[1], m[7], m[2], m[3].trim(), m[4], m[5], m[6]]]
+]
+
+function parseHttpDate(value) {
+  for (const [pattern, fields] of httpDates) {
+    const match = pattern.exec(value)
+    if (!match) continue
+    const [weekday, year, month, day, hour, minute, second] = fields(match)
+    const parts = [Number(year), monthNames.indexOf(month), Number(day), Number(hour), Number(minute), Number(second)]
+    const time = Date.UTC(...parts)
+    const date = new Date(time)
+    const actual = [date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(),
+      date.getUTCMinutes(), date.getUTCSeconds()]
+    return parts.every((part, i) => part === actual[i]) && weekdays[date.getUTCDay()] === weekday ? time : NaN
+  }
+  return NaN
+}
+
+// Retry-After is either delay-seconds or an HTTP-date. Echo only a validated, normalized value.
+function rateLimitMessage(url, header) {
+  const value = header?.trim()
+  let wait = ''
+  if (value && value.length <= 64 && /^\d+$/.test(value) && Number(value) <= 31_536_000) {
+    wait = ' Retry-After: ' + Number(value) + ' seconds.'
+  } else if (value && value.length <= 64) {
+    const time = parseHttpDate(value)
+    if (Number.isFinite(time)) wait = ' Retry-After: ' + new Date(time).toUTCString() + '.'
+  }
+  return 'Download rate-limited (HTTP 429): ' + url + '.' + wait +
+    ' Wait and retry later, or run again with --source-build to build from T3 Code source instead.'
 }
 
 function extractZip(zip, dist) {

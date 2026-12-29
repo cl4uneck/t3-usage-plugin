@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { scanArtifacts, scanContent } from '../scripts/verify-privacy.mjs';
 import { artifactInfo, createReport, checkFromOutcome } from '../scripts/ci-report.mjs';
 
@@ -107,4 +108,56 @@ test('review gate privacy scan accepts this test file', () => {
   const result = spawnSync(python, ['-c', 'import json,sys; from scripts.pr_review_gate import privacy; print(json.dumps(privacy(sys.stdin.read())))'], {input:readFileSync('tests/ci-governance.test.js', 'utf8'), encoding:'utf8'});
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), []);
+});
+
+test('bug report template exposes the optional Task ID field first', () => {
+  const template = readFileSync('.github/ISSUE_TEMPLATE/bug_report.yml', 'utf8');
+  assert.match(template, /^body:\r?\n  - type: input\r?\n    id: task_id\r?\n/m);
+  assert.match(template, /label: Task ID \(optional\)/);
+  assert.match(template, /placeholder: e\.g\. UI-01, DATA-02/);
+  assert.ok(template.indexOf('id: task_id') < template.indexOf('id: observed'));
+  assert.doesNotMatch(template.slice(template.indexOf('id: task_id'), template.indexOf('id: observed')), /required: true/);
+});
+
+test('installer reports HTTP 429 with Retry-After and --source-build without leftovers', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'installer-429-')); t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const preload = path.join(root, 'mock-fetch.mjs');
+  fs.writeFileSync(preload, `globalThis.fetch = async url => {
+    const res = new Response('limited', {status: 429, headers: process.env.MOCK_RETRY_AFTER ? {'retry-after': process.env.MOCK_RETRY_AFTER} : {}});
+    Object.defineProperty(res, 'url', {value: String(url)});
+    return res;
+  };\n`);
+  const run = retryAfter => {
+    const dir = path.join(root, 'out-' + (retryAfter ?? 'none').replace(/\W/g, '_'));
+    const env = {...process.env}; delete env.MOCK_RETRY_AFTER; if (retryAfter) env.MOCK_RETRY_AFTER = retryAfter;
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, 'install.mjs', '--dir', dir, '--version', '0.1.18'], {encoding:'utf8', env});
+    return {result, dir};
+  };
+  const retryCases = [
+    ['120', /Retry-After: 120 seconds\./],
+    ['00000120', /Retry-After: 120 seconds\./],
+    ['31536000', /Retry-After: 31536000 seconds\./],
+    ['31536001', null],
+    ['-1', null],
+    ['1.5', null],
+    ['1e3', null],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', /Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\./],
+    ['Wednesday, 21-Oct-26 07:28:00 GMT', /Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\./],
+    ['Wed Oct 21 07:28:00 2026', /Retry-After: Wed, 21 Oct 2026 07:28:00 GMT\./],
+    ['Wed, 32 Oct 2026 07:28:00 GMT', null],
+    ['Thu, 21 Oct 2026 07:28:00 GMT', null],
+    ['Wed, 21 Oct 2026 07:28:00 PST', null],
+    ['2026-10-21T07:28:00Z', null],
+    [undefined, null],
+    ['bad\u0007value', null],
+    ['120\u0007', null]
+  ];
+  for (const [header, expected] of retryCases) {
+    const {result, dir} = run(header);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /429/);
+    assert.match(result.stderr, /--source-build/);
+    if (expected) assert.match(result.stderr, expected); else assert.doesNotMatch(result.stderr, /Retry-After:/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
 });

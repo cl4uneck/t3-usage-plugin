@@ -335,7 +335,7 @@ export async function checkUpdates(page) {
   await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)))
   assert.deepEqual(await page.evaluate(()=>readStored('update-check-v1')),newer)
   await page.evaluate(()=>window.teardown())
-  await mountHost(page,{releasePayload:[{tag_name:'v'+nextVersion,prerelease:true,draft:false}]})
+  await mountHost(page,{releasePayload:[{tag_name:'v'+nextVersion,prerelease:false,draft:false}]})
   const badge=page.getByRole('button',{name:'↑ v'+nextVersion,exact:true})
   await badge.waitFor()
   await badge.click()
