@@ -49,7 +49,9 @@ function zipEntries(buffer) {
 }
 export function scanArtifacts(root = process.cwd()) {
   const findings = [];
-  for (const name of files) {
+  const companion = 'artifacts/t3-usage-monitor-companion.zip';
+  const targets = fs.existsSync(path.join(root, companion)) ? [...files, companion] : files;
+  for (const name of targets) {
     try {
       const data = fs.readFileSync(path.join(root, name));
       if (name.endsWith('.zip')) {

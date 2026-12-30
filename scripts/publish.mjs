@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {releaseVersion} from './release.mjs'
+import {releaseVersion, companionArchive} from './release.mjs'
 
 function api(path, ...args) {
   return execFileSync('gh', ['api', 'repos/' + process.env.GH_REPO + '/' + path, ...args],
@@ -25,7 +25,7 @@ export function publish(tag, commit, request = api) {
   }
   check(draft)
   const prefix = 't3-usage-monitor-frontend-' + tag + '-t3-'
-  const required = new Set(['t3-usage-monitor-module-' + tag + '.zip', 'usage-monitor.json',
+  const required = new Set(['t3-usage-monitor-module-' + tag + '.zip', companionArchive(tag.slice(1)), 'usage-monitor.json',
     'demo.html', 'agents.png', 'compact.png', 'history.png', 'providers.png', 'quotas.png'])
   function download(name) {
     const asset = draft.assets.find(item => item.name === name)

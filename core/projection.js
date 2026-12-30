@@ -315,6 +315,97 @@ function select(name, snapshot, params, permissions, context, issues) {
   return items.map(item => item.forecast)
 }
 
+function projectionContext(snapshot, env, now) {
+  const expires = time(snapshot.expiresAt)
+  const source = snapshot.source === 'online' && !(expires > now) ? 'disconnected' : snapshot.source ?? 'unknown'
+  return {env, now, expires, source, online:source === 'online', coverage:snapshot.coverage ?? 'unavailable',
+    freshnessMs:snapshot.freshnessMs ?? Infinity, adviceDeadline:time(snapshot.generatedAt) + 60_000}
+}
+
+const object = value => value && typeof value === 'object' && !Array.isArray(value)
+const scoped = row => object(row) && (row.environment === undefined || identifier(row.environment)) &&
+  (row.hidden === undefined || typeof row.hidden === 'boolean')
+const measured = row => scoped(row) &&
+  ['checkedAt', 'validUntil', 'resetsAt', 'reenabledAt', 'observedAt'].every(key =>
+    row[key] == null || Number.isFinite(time(row[key]))) &&
+  (row.quality == null || ['fresh', 'stale', 'awaiting', 'unverified', 'expired', 'unavailable'].includes(row.quality))
+const validWindow = row => measured(row) && identifier(row.window) && checks.period(row.period) &&
+  ['percent', 'usd', 'credits', 'tokens', 'requests'].includes(row.unit) &&
+  [row.remaining, row.limit].every(value => value == null || amount(value) !== null) &&
+  (row.unit !== 'percent' || row.remaining == null || percent(row.remaining))
+const validGroup = row => scoped(row) && identifier(row.group) &&
+  (row.requiredWindows == null || (Array.isArray(row.requiredWindows) && row.requiredWindows.every(identifier))) &&
+  Array.isArray(row.windows) && row.windows.every(validWindow)
+const validAccount = row => measured(row) && identifier(row.provider) && identifier(row.account) &&
+  (row.instanceId == null || identifier(row.instanceId)) &&
+  (row.loginGen == null || count(row.loginGen) !== null || identifier(row.loginGen)) &&
+  checks.status(row.status) && Array.isArray(row.groups ?? []) && (row.groups ?? []).every(validGroup)
+
+// Validate the normalized model at the transport boundary. Embedded rows and
+// display envelopes are never a substitute for the authoritative accounts.
+export function validSnapshot(snapshot) {
+  return object(snapshot) && identifier(snapshot.environment) && Array.isArray(snapshot.accounts) &&
+    (snapshot.source == null || ['online', 'disconnected', 'unknown', 'offline'].includes(snapshot.source)) &&
+    (snapshot.coverage == null || ['complete', 'partial', 'unavailable'].includes(snapshot.coverage)) &&
+    snapshot.accounts.every(validAccount) && (snapshot.quotas === undefined ||
+      (Array.isArray(snapshot.quotas) && snapshot.quotas.every(validWindow))) &&
+    (snapshot.freshnessMs == null || amount(snapshot.freshnessMs) !== null) &&
+    ['expiresAt', 'generatedAt'].every(key => snapshot[key] == null || Number.isFinite(time(snapshot[key]))) &&
+    (snapshot.providers == null || (Array.isArray(snapshot.providers) && snapshot.providers.every(row =>
+      scoped(row) && identifier(row.provider) && identifier(row.driver) && Array.isArray(row.capabilities)))) &&
+    ['agents', 'usage'].every(key => snapshot[key] == null ||
+      (Array.isArray(snapshot[key]) && snapshot[key].every(row => scoped(row) && (key !== 'usage' ||
+        (Array.isArray(row.sources) && row.sources.every(scoped)))))) &&
+    (snapshot.policy?.routes == null || (Array.isArray(snapshot.policy.routes) && snapshot.policy.routes.every(object)))
+}
+
+function activeAccounts(snapshot, environment) {
+  if (!identifier(environment) || snapshot?.environment !== environment || snapshot.hidden ||
+      !Array.isArray(snapshot.accounts)) return []
+  const providers = Array.isArray(snapshot.providers) && snapshot.providers.length ?
+    new Set(snapshot.providers.filter(row => scoped(row) && visible(row, environment)).map(row => row.provider)) : null
+  return snapshot.accounts.filter(row => validAccount(row) && row.status === 'enabled' && visible(row, environment) &&
+    (!providers || providers.has(row.provider)))
+}
+
+export function projectAlertRows(snapshot, {now = snapshot?.now ?? Date.now()} = {}) {
+  const env = snapshot?.environment
+  const context = projectionContext(snapshot ?? {}, env, now)
+  const rows = []
+  for (const account of activeAccounts(snapshot, env)) {
+    for (const group of account.groups ?? []) {
+      if (!visible(group, env)) continue
+      const key = {provider:account.provider, account:account.account, group:group.group}
+      for (const item of group.windows) {
+        if (!visible(item, env)) continue
+        const {quota} = projectWindow(key, item, context)
+        rows.push({...quota, environmentId:env, instanceId:account.instanceId ?? account.account,
+          loginGen:account.loginGen ?? 0, windowKey:item.window,
+          live:context.online && quota.quality === 'fresh' && qualityOf(account, context) === 'fresh'})
+      }
+    }
+  }
+  return rows
+}
+
+// Internal input for driver aggregation. Copy only display fields. In
+// particular, never pass through publisher-supplied rows, aliases or context.
+export function projectObsSnapshot(snapshot, {environment = snapshot?.environment, now = snapshot?.now ?? Date.now()} = {}) {
+  const accounts = activeAccounts(snapshot, environment)
+  const context = projectionContext(snapshot ?? {}, environment, now)
+  const projected = inventory({accounts}, {}, {}, context, 'snapshot')
+  const providers = (Array.isArray(snapshot?.providers) ? snapshot.providers : [])
+    .filter(row => scoped(row) && visible(row, environment) && identifier(row.driver) &&
+      accounts.some(account => account.provider === row.provider))
+    .map(({provider, driver}) => ({provider, driver}))
+  const quotas = projected.groups.flatMap(group => group.windows.map(({quota}) => quota))
+  const resets = quotas.map(({provider, account, group, window, resetsAt, quality}) =>
+    ({provider, account, group, window, expectedAt:resetsAt, quality}))
+  const fresh = context.online && quotas.length && [...projected.accounts, ...quotas].every(row => row.quality === 'fresh')
+  return {meta:{environment, source:context.source, freshness:fresh ? 'fresh' : 'stale'}, providers,
+    data:{accounts:projected.accounts, quotas, resets}}
+}
+
 function query(name, snapshot, input, permissions) {
   if (!authorized(name, permissions)) return forbidden()
   if (!validParams(operations[name], input)) return invalid()
@@ -324,16 +415,10 @@ function query(name, snapshot, input, permissions) {
       (name === 'agents' && !contains(permissions.allowedRuns, params.run))) return forbidden()
   // A frozen clock lets a publisher replay a specific version in contract tests.
   const now = snapshot.now ?? Date.now()
-  const expires = time(snapshot.expiresAt)
-  const source = snapshot.source === 'online' && !(expires > now) ? 'disconnected' : snapshot.source ?? 'unknown'
-  const online = source === 'online'
-  const coverage = snapshot.coverage ?? 'unavailable'
+  const context = projectionContext(snapshot, env, now)
+  const {online, source, coverage} = context
   const issues = online ? [] : [source === 'disconnected' ? 'disconnected' : 'no_source']
   if (coverage !== 'complete') issues.push('partial')
-  const freshnessMs = snapshot.freshnessMs ?? Infinity
-  // Re-reading the same version cannot extend a recommendation's lifetime.
-  const adviceDeadline = time(snapshot.generatedAt) + 60_000
-  const context = {env, now, expires, source, online, coverage, freshnessMs, adviceDeadline}
   const rows = select(name, snapshot, params, permissions, context, issues)
   const unavailable = coverage === 'unavailable' ||
     (name === 'forecast' && rows.length > 0 && rows.every(row => row.risk === null)) ||

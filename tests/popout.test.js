@@ -51,3 +51,15 @@ test('reports blocked and unsupported windows',async()=>{
   assert.deepEqual(await openPopoutWindow({win:{}}),{ok:false,reason:'UNSUPPORTED',fallbackToWin03:true})
   assert.deepEqual(await openPopoutWindow({win:{documentPictureInPicture:{requestWindow:async()=>{throw Error('blocked')}}}}),{ok:false,reason:'POPOUT_BLOCKED',fallbackToWin03:true})
 })
+
+test('standalone pop-out adapts its grid to the viewport and never puts a credential in a URL', async () => {
+  const {renderServicePopoutHtml} = await import('../daemon/popout-view.js')
+  const html = renderServicePopoutHtml()
+  assert.match(html, /repeat\(auto-fit,minmax\(min\(100%,19rem\),1fr\)\)/)
+  assert.match(html, /\/popout\/session/)
+  assert.match(html, /Stale measurements/)
+  assert.doesNotMatch(html, /\?token=|window\.opener|localStorage|sessionStorage/)
+  const screens = [{x:0,y:0,width:1920,height:1080,primary:true},{x:-1280,y:0,width:1280,height:1024}]
+  const bounds = {x:-1200,y:40,width:500,height:400}
+  assert.deepEqual(clampWindowBounds(bounds,screens), bounds)
+})

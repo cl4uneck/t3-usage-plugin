@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.2",
   "info": {
-    "title": "T3 Usage Monitor · проект REST API",
+    "title": "T3 Usage Monitor REST API",
     "version": "1.0.0-draft.1",
-    "description": "Контракт для разработки. Служба не запущена. Все запросы только на чтение."
+    "description": "Read-only endpoints for the local companion."
   },
   "servers": [{"url":"/api/v1"}],
   "security": [{"device":[]},{"bearer":[]}],
@@ -11,7 +11,7 @@
     "/health": {
       "get": {
         "operationId": "health",
-        "summary": "Состояние локальной службы",
+        "summary": "Get the status of the local companion.",
         "x-scope": "health:read",
         "parameters": [
           {"name":"environment","in":"query","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
@@ -19,12 +19,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Состояние локальной службы",
+            "description": "Get the status of the local companion.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/HealthResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -41,7 +41,7 @@
     "/providers": {
       "get": {
         "operationId": "providers",
-        "summary": "Возможности видимых провайдеров",
+        "summary": "List visible providers and their capabilities.",
         "x-scope": "inventory:read",
         "x-mcp-tool": "list_providers",
         "parameters": [
@@ -52,12 +52,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Возможности видимых провайдеров",
+            "description": "List visible providers and their capabilities.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ProviderResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -74,7 +74,7 @@
     "/accounts": {
       "get": {
         "operationId": "accounts",
-        "summary": "Список профилей. По умолчанию все состояния. Включение не гарантирует наличие квоты.",
+        "summary": "List account profiles in all states by default. Enabled accounts may have no quota left.",
         "x-scope": "inventory:read",
         "x-mcp-tool": "list_available_accounts",
         "parameters": [
@@ -87,12 +87,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Список профилей. По умолчанию все состояния. Включение не гарантирует наличие квоты.",
+            "description": "List account profiles in all states by default. Enabled accounts may have no quota left.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/AccountResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -109,7 +109,7 @@
     "/quotas": {
       "get": {
         "operationId": "quotas",
-        "summary": "Получить известные окна и давность измерений",
+        "summary": "Get known quota windows and the age of each measurement.",
         "x-scope": "quota:read",
         "x-mcp-tool": "get_provider_limits",
         "parameters": [
@@ -124,12 +124,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Получить известные окна и давность измерений",
+            "description": "Get known quota windows and the age of each measurement.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/QuotaResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -146,7 +146,7 @@
     "/resets": {
       "get": {
         "operationId": "resets",
-        "summary": "Отличить ожидаемый сброс от проверенного события",
+        "summary": "Compare expected reset times with confirmed resets.",
         "x-scope": "quota:read",
         "x-mcp-tool": "get_reset_times",
         "parameters": [
@@ -160,12 +160,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Отличить ожидаемый сброс от проверенного события",
+            "description": "Compare expected reset times with confirmed resets.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ResetResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -182,7 +182,7 @@
     "/forecast": {
       "get": {
         "operationId": "forecast",
-        "summary": "Оценить момент исчерпания без запроса к модели",
+        "summary": "Estimate when quota will run out without calling a model.",
         "x-scope": "quota:read",
         "x-mcp-tool": "predict_quota_exhaustion",
         "parameters": [
@@ -196,12 +196,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Оценить момент исчерпания без запроса к модели",
+            "description": "Estimate when quota will run out without calling a model.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ForecastResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -218,7 +218,7 @@
     "/usage": {
       "get": {
         "operationId": "usage",
-        "summary": "История по драйверу и модели без разбивки по логинам",
+        "summary": "Summarize usage by driver and model across accounts.",
         "x-scope": "usage:read",
         "x-mcp-tool": "get_usage_summary",
         "parameters": [
@@ -232,12 +232,12 @@
         ],
         "responses": {
           "200": {
-            "description": "История по драйверу и модели без разбивки по логинам",
+            "description": "Summarize usage by driver and model across accounts.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/UsageResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -254,7 +254,7 @@
     "/agents": {
       "get": {
         "operationId": "agents",
-        "summary": "Атрибуция токенов для разрешённого запуска",
+        "summary": "Get token counts by agent for an authorized run.",
         "x-scope": "agents:read",
         "x-mcp-tool": "get_agent_usage",
         "parameters": [
@@ -266,12 +266,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Атрибуция токенов для разрешённого запуска",
+            "description": "Get token counts by agent for an authorized run.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/AgentResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -288,7 +288,7 @@
     "/recommendations": {
       "get": {
         "operationId": "recommendations",
-        "summary": "Предложить одну подходящую группу без автоматического запуска",
+        "summary": "Recommend one eligible provider group without starting a task.",
         "x-scope": "advice:read",
         "x-mcp-tool": "recommend_provider",
         "parameters": [
@@ -307,12 +307,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Предложить одну подходящую группу без автоматического запуска",
+            "description": "Recommend one eligible provider group without starting a task.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/DecisionResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -329,7 +329,7 @@
     "/budget": {
       "get": {
         "operationId": "budget",
-        "summary": "Проверить запас выбранной группы без резерва или запуска",
+        "summary": "Check the selected group's available quota without reserving it or starting a task.",
         "x-scope": "advice:read",
         "x-mcp-tool": "check_delegation_budget",
         "parameters": [
@@ -351,12 +351,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Проверить запас выбранной группы без резерва или запуска",
+            "description": "Check the selected group's available quota without reserving it or starting a task.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/DecisionResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -373,7 +373,7 @@
     "/snapshot": {
       "get": {
         "operationId": "snapshot",
-        "summary": "Согласованный снимок выбранного экрана",
+        "summary": "Get a consistent snapshot of the selected view.",
         "x-scope": "display:read",
         "parameters": [
           {"name":"environment","in":"query","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
@@ -381,12 +381,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Согласованный снимок выбранного экрана",
+            "description": "Get a consistent snapshot of the selected view.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}},
             "content": {"application/json":{"schema":{"$ref":"#/components/schemas/SnapshotResponse"}}}
           },
           "304": {
-            "description": "Представление не изменилось",
+            "description": "The response has not changed.",
             "headers": {"Cache-Control":{"schema":{"type":"string"}},"ETag":{"schema":{"type":"string"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -402,7 +402,7 @@
     "/events": {
       "get": {
         "operationId": "events",
-        "summary": "Сигналы об изменении снимка",
+        "summary": "Subscribe to snapshot changes.",
         "x-scope": "display:read",
         "parameters": [
           {"name":"environment","in":"query","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
@@ -410,7 +410,7 @@
         ],
         "responses": {
           "200": {
-            "description": "SSE. JSON в data каждого сообщения соответствует Changed.",
+            "description": "Each server-sent event contains a Changed object encoded as JSON in its data field.",
             "content": {"text/event-stream":{"schema":{"type":"string"},"x-event-schema":{"$ref":"#/components/schemas/Changed"}}}
           },
           "400": {"$ref":"#/components/responses/400"},
@@ -432,7 +432,7 @@
         "additionalProperties": false,
         "properties": {
           "version": {"type":"integer","const":1},
-          "environment": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Псевдоним окружения для данного разрешения."},
+          "environment": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Environment alias for this grant."},
           "epoch": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
           "sequence": {"type":"integer","minimum":0},
           "generatedAt": {"type":"string","format":"date-time"},
@@ -515,7 +515,7 @@
           "limit": {"anyOf":[{"type":"number","minimum":0},{"type":"null"}]},
           "remainingPercent": {
             "anyOf": [{"type":"number","minimum":0,"maximum":100},{"type":"null"}],
-            "description": "Доля остатка. null без проверенного знаменателя или прямого процента."
+            "description": "Percentage remaining, or null if neither a verified limit nor a direct percentage is available."
           },
           "checkedAt": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}]},
           "resetsAt": {"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}]},
@@ -671,7 +671,7 @@
           "verdict": {
             "type": "string",
             "enum": ["eligible","blocked","unknown"],
-            "description": "Результат проверки политики и доступных измерений. Не гарантирует завершения задачи."
+            "description": "Decision based on policy and available measurements. It does not guarantee task completion."
           },
           "candidate": {
             "anyOf": [
@@ -847,33 +847,33 @@
     },
     "responses": {
       "400": {
-        "description": "Ошибка параметров",
+        "description": "Invalid parameters.",
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "401": {
-        "description": "Нужна авторизация",
+        "description": "Authentication required.",
         "headers": {"WWW-Authenticate":{"schema":{"type":"string"}}},
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "403": {
-        "description": "Недостаточно прав",
+        "description": "Insufficient permissions.",
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "404": {
-        "description": "Объект не виден",
+        "description": "Resource unavailable to this caller.",
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "409": {
-        "description": "Курсор устарел",
+        "description": "Cursor expired.",
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "429": {
-        "description": "Слишком много запросов",
+        "description": "Too many requests.",
         "headers": {"Retry-After":{"schema":{"type":"integer","minimum":0}}},
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       },
       "503": {
-        "description": "Нет доступного снимка или служба недоступна",
+        "description": "No snapshot available or service unavailable.",
         "content": {"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
       }
     }

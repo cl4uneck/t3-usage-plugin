@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {releaseInfo, releaseNotes} from '../scripts/release.mjs'
+import {releaseInfo, releaseNotes, companionArchive} from '../scripts/release.mjs'
 import {APP_VERSION} from '../src/version.js'
 
 function files(version) {
@@ -58,7 +58,7 @@ test('release notes exclude pending and adjacent versions and fail on ambiguous 
 function fixture() {
   const tag = 'v0.3.0', sha = 'a'.repeat(40)
   const files = ['t3-usage-monitor-module-'+tag+'.zip','t3-usage-monitor-frontend-'+tag+'-t3-0.1.18.zip',
-    'usage-monitor.json','demo.html','agents.png','compact.png',
+    't3-usage-monitor-companion-'+tag+'.zip','usage-monitor.json','demo.html','agents.png','compact.png',
     'history.png','providers.png','quotas.png']
   const draft = {id: 10, tag_name: tag, prerelease: true, draft: true, body: 'Commit: `'+sha+'`',
     assets: [...files,'SHA256SUMS'].map((name,id) => ({name,id,size:1,state:'uploaded'}))}
@@ -87,6 +87,7 @@ function fixture() {
 }
 
 test('publication updates exactly one matching verified draft', () => {
+  assert.equal(companionArchive('1.0.0-rc.1'),'t3-usage-monitor-companion-v1.0.0-rc.1.zip')
   const state = fixture()
   assert.equal(state.run(), 'published')
   assert.equal(state.writes, 1)
@@ -103,7 +104,8 @@ test('rejected release never sends a write request', () => {
   for (const change of [
     s => s.draft.draft = false, s => s.sha = 'b'.repeat(40), s => s.draft.prerelease = false,
     s => s.draft.body = '', s => s.draft.assets.pop(), s => s.corrupt = true,
-    s => s.draft.assets.splice(1,1), s => s.damagedAsset = 0, s => s.damagedAsset = 1
+    s => s.draft.assets.splice(1,1), s => s.damagedAsset = 0, s => s.damagedAsset = 1,
+    s => s.draft.assets.splice(2,1), s => s.damagedAsset = 2
   ]) {
     const state = fixture()
     change(state)

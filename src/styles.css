@@ -232,7 +232,8 @@
 .tm-yaxis span:nth-child(2) {top:50%}
 .tm-yaxis span:nth-child(3) {top:100%}
 .tm-chart .tm-bars {margin:0;height:145px;display:flex;align-items:end}
-.tm-chart .tm-xaxis {grid-column:2;display:flex;gap:clamp(1px,.65cqw,5px);height:18px}
+.tm-chart .tm-xaxis {grid-column:2;display:flex;height:18px}
+.tm-chart .tm-bars,.tm-chart .tm-xaxis {gap:min(5px,var(--tm-chart-gap,.65cqw))}
 .tm-xaxis span {flex:1;position:relative;min-width:0}
 .tm-xaxis small {position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font-size:12px;color:var(--sub)}
 .tm-xaxis span:first-child small {left:0;transform:translateX(0)}
@@ -263,6 +264,20 @@
 .tm-popout {display:inline-grid;place-items:center;min-width:28px;min-height:28px;border:1px solid var(--stroke)!important;border-radius:8px;color:var(--sub)}
 .tm-settings .tm-settings-section {display:grid;gap:8px;border-top:1px solid var(--stroke);padding-top:12px;min-width:0}
 .tm-settings-section small {color:var(--sub)}
+.tm-history-storage {line-height:1.45;white-space:normal}
+.tm-integration,.tm-popout-status {min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--stroke);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+.tm-popout-status {display:grid;gap:4px;margin:0 12px}
+.tm-integration summary {font-weight:600;cursor:pointer}
+.tm-integration summary:focus-visible {outline:2px solid var(--text);outline-offset:3px}
+.tm-integration .tm-settings-section {margin-top:10px;grid-template-columns:minmax(0,1fr)}
+.tm-integration small,.tm-integration input::placeholder {color:color-mix(in srgb,var(--sub) 65%,var(--text));opacity:1}
+.tm-integration [role=alert],.tm-popout-status strong {color:color-mix(in srgb,var(--danger-color) 50%,var(--text))}
+.tm-integration input:is([type=text],[type=time]),.tm-integration code {min-width:0;max-width:100%;padding:7px;color:var(--text);background:var(--surface);border:1px solid var(--stroke);border-radius:6px}
+.tm-integration input[type=text] {width:100%}
+.tm-integration code,.tm-integration button {white-space:normal;overflow-wrap:anywhere;min-width:0}
+.tm-integration code {user-select:all}
+.tm-pre-reset {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tm-pre-reset span {margin-right:auto}
 .tm-settings-section label {justify-content:space-between}
 .tm-settings input[type=number] {width:5em;padding:5px;color:var(--text);background:var(--surface);border:1px solid var(--stroke);border-radius:6px}
 .tm-layout-list {display:grid;gap:5px;min-width:0}

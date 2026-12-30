@@ -6,8 +6,19 @@ import {chromium} from 'playwright-core'
 const bundle=buildSync({stdin:{resolveDir:process.cwd(),loader:'jsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';
 import {UsageMonitorOverlay} from './src/overlay.jsx';
+import {Monitor} from './src/Monitor.jsx';
+import {createHistoryStore,mergeHistoryBuckets,historyStorageKey} from './src/historyStore.js';
+import {setStored} from './src/storage.js';
 localStorage.setItem('t3-usage-monitor:prefs-v2',JSON.stringify({lang:'en',checkUpdates:false}));
 const root=createRoot(document.querySelector('#root'));
+window.invalidJournal=()=>root.render(<Monitor initialOpen data={{tracked:[]}} now={Date.now()}
+  historyStore={{environmentId:'qa',entries:[{provider:'codex',environmentId:'wrong',day:'2025-01-01'}]}}/>);
+window.seedHistory=()=>{
+  const store=createHistoryStore({environmentId:'qa',retentionDays:null})
+  const buckets=[0,60,180,460,800].map(age=>({day:new Date(Date.now()-age*86400000).toISOString().slice(0,10),
+    provider:'codex',model:'sample',uncachedInput:1000+age,costUsd:1}))
+  setStored(historyStorageKey('qa'),mergeHistoryBuckets(store,buckets))
+};
 const providers=['codex','pi','opencode','cursor'].map(driver=>({driver,instanceId:driver,usageLimits:{checkedAt:new Date().toISOString(),windows:[{id:'5h',usedPercent:20},{id:'7d',usedPercent:30}]}}));
 root.render(<UsageMonitorOverlay environmentId="qa" providers={providers}/>);window.unmount=()=>root.unmount();
 `},bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
@@ -105,42 +116,118 @@ test('QA-02: theme follows the host and light text has contrast',async t=>{
   assert.equal(await page.evaluate(()=>themeListenerCount()),0)
 })
 
+async function checkContrast(page,label) {
+  const failures=await page.locator('.tm-overlay').evaluate(root=>{
+    const rgba=value=>{
+      const match=value.match(/[\d.]+/g)
+      if(!match)return [0,0,0,0]
+      const nums=match.map(Number)
+      return value.startsWith('color(srgb')?[nums[0]*255,nums[1]*255,nums[2]*255,nums[3]??1]:nums
+    }
+    const blend=(fg,bg)=>fg.slice(0,3).map((v,i)=>v*(fg[3]??1)+bg[i]*(1-(fg[3]??1)))
+    const lum=color=>color.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0)
+    const lowRatio=(fgCss,bgCss)=>{const bg=blend(rgba(bgCss),[255,255,255]),fg=blend(rgba(fgCss),bg),a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)}
+    if(lowRatio('color(srgb 0.443 0.443 0.482)','rgb(238, 240, 245)')>=4.5)throw new Error('srgb contrast normalization broken')
+    return [...root.querySelectorAll('*')].filter(el=>
+      (el.matches('select,input[type=text],input[type=number],input[type=time]') ||
+       [...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())) &&
+      el.checkVisibility({visibilityProperty:true,opacityProperty:true})&&!el.closest(':disabled,[aria-disabled=true]')).flatMap(el=>{
+      let bg=[255,255,255],chain=[]
+      for(let node=el;node;node=node.parentElement)chain.push(rgba(getComputedStyle(node).backgroundColor))
+      for(const color of chain.reverse())bg=blend(color,bg)
+      const color=getComputedStyle(el,el.matches(':placeholder-shown')?'::placeholder':null).color
+      const fg=blend(rgba(color),bg),a=lum(fg),b=lum(bg),ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05)
+      return ratio<4.5?[{text:el.textContent.trim().slice(0,80),ratio,color,bg}]:[]
+    })
+  })
+  assert.deepEqual(failures,[],label+' '+JSON.stringify(failures))
+}
+
 test('QA-02: visible text meets contrast on all screens in both themes',async t=>{
   const page=await fixture(t)
   await page.locator('.tm-docked .tm-chip').first().click()
-  const check=async label=>{
-    const failures=await page.locator('.tm-overlay').evaluate(root=>{
-      const rgba=value=>{
-        const match=value.match(/[\d.]+/g)
-        if(!match)return [0,0,0,0]
-        const nums=match.map(Number)
-        return value.startsWith('color(srgb')?[nums[0]*255,nums[1]*255,nums[2]*255,nums[3]??1]:nums
-      }
-      const blend=(fg,bg)=>fg.slice(0,3).map((v,i)=>v*(fg[3]??1)+bg[i]*(1-(fg[3]??1)))
-      const lum=color=>color.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0)
-      const lowRatio=(fgCss,bgCss)=>{const bg=blend(rgba(bgCss),[255,255,255]),fg=blend(rgba(fgCss),bg),a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)}
-      if(lowRatio('color(srgb 0.443 0.443 0.482)','rgb(238, 240, 245)')>=4.5)throw new Error('srgb contrast normalization broken')
-      return [...root.querySelectorAll('*')].filter(el=>[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&el.checkVisibility({visibilityProperty:true,opacityProperty:true})&&!el.closest(':disabled,[aria-disabled=true]')).flatMap(el=>{
-        let bg=[255,255,255],chain=[]
-        for(let node=el;node;node=node.parentElement)chain.push(rgba(getComputedStyle(node).backgroundColor))
-        for(const color of chain.reverse())bg=blend(color,bg)
-        const fg=blend(rgba(getComputedStyle(el).color),bg),a=lum(fg),b=lum(bg),ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05)
-        return ratio<4.5?[{text:el.textContent.trim().slice(0,80),ratio,color:getComputedStyle(el).color,bg}]:[]
-      })
-    })
-    assert.deepEqual(failures,[],label+' '+JSON.stringify(failures))
-  }
   for(const theme of ['light','dark']) {
     await page.evaluate(value=>{document.documentElement.className=value},theme)
     await page.waitForFunction(value=>document.querySelector('.tm-overlay').classList.contains('tm-'+value),theme)
     for(const tab of ['overview','accounts','history','agents','report']) {
       await page.locator('[data-tab='+tab+']').click()
       await page.mouse.move(1000,700)
-      await check(theme+' '+tab)
+      await checkContrast(page,theme+' '+tab)
     }
     await button(page,'Settings').click()
-    await check(theme+' settings')
+    await checkContrast(page,theme+' settings')
     await button(page,'Close').click()
+  }
+})
+
+test('Settings remains usable with a mismatched historyStore prop',async t=>{
+  const page=await fixture(t)
+  const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.evaluate(()=>invalidJournal())
+  await button(page,'Settings').click()
+  await page.getByLabel('History retention').waitFor()
+  assert.equal(await page.locator('.tm-history-storage').count(),0)
+  await button(page,'Close').click()
+  await button(page,'Settings').waitFor()
+  assert.deepEqual(errors,[])
+})
+
+test('expanded alerts, WIN-03, Forever and long history ranges fit and meet AA in both themes',async t=>{
+  const page=await fixture(t)
+  await page.addStyleTag({content:'header[data-chat-header]{width:100%} #max,[data-workspace-titlebar-controls]{display:none}'})
+  const check=async label=>{
+    await page.mouse.move(1,1)
+    await checkContrast(page,label)
+    const overflow=await page.locator('.tm-panel').evaluate(panel=>{
+      const {left,right}=panel.getBoundingClientRect()
+      return {page:document.documentElement.scrollWidth-innerWidth,panel:panel.scrollWidth-panel.clientWidth,
+        outside:left<0||right>innerWidth}
+    })
+    assert.deepEqual(overflow,{page:0,panel:0,outside:false},label+' '+JSON.stringify(overflow))
+  }
+  for(const width of [710,360])for(const theme of ['light','dark']){
+    const label=theme+' '+width
+    await page.setViewportSize({width,height:780})
+    await page.evaluate(value=>{document.documentElement.className=value},theme)
+    await page.locator('.tm-overlay.tm-'+theme).waitFor({state:'attached'})
+    await page.locator('textarea').focus()
+    await page.locator('.tm-pill .tm-chip').first().click()
+    await button(page,'Settings').click()
+    await page.locator('summary').filter({hasText:'Alerts'}).click()
+    await page.getByLabel('Enable alerts').check()
+    await page.getByLabel('Quiet hours').check()
+    await page.locator('summary').filter({hasText:'WIN-03'}).click()
+    await page.getByLabel(/Use Companion Window/).check()
+    const url=page.getByLabel('Loopback pop-out URL')
+    await url.fill('http://localhost:47821/popout')
+    const retention=page.getByLabel('History retention')
+    await retention.selectOption('forever')
+    assert.equal(await retention.inputValue(),'forever')
+    await page.locator('.tm-history-storage').waitFor()
+    await check(label+' settings')
+    await page.evaluate(()=>{
+      const key='t3-usage-monitor:prefs-v2',prefs=JSON.parse(localStorage.getItem(key))
+      const newValue=JSON.stringify({...prefs,companion:{popoutMode:'disabled',popoutUrl:''}})
+      localStorage.setItem(key,newValue)
+      window.dispatchEvent(new StorageEvent('storage',{key,newValue,storageArea:localStorage}))
+    })
+    await page.waitForFunction(()=>document.querySelector('.tm-integration input[type=text]').value==='')
+    await url.focus()
+    await page.keyboard.press('Escape')
+    assert.ok(await button(page,'Settings').evaluate(el=>el===document.activeElement))
+    await page.evaluate(()=>seedHistory())
+    await page.locator('[data-tab=history]').click()
+    for(const range of ['1y','All']){
+      const selected=button(page,range)
+      await selected.click()
+      assert.equal(await selected.getAttribute('aria-pressed'),'true')
+      await page.locator('.tm-chart').waitFor()
+      assert.equal(await page.locator('.tm-bars>div').count(),range==='1y'?3:5)
+      await check(label+' '+range)
+    }
+    await page.keyboard.press('Escape')
+    assert.equal(await page.evaluate(()=>document.activeElement.tagName),'TEXTAREA')
   }
 })
 
@@ -184,4 +271,22 @@ test('message buttons do not create resize observations',async t=>{
     return window.observedTargets.size
   })
   assert.ok(count<15,String(count))
+})
+
+test('Settings keeps Alerts separate from color thresholds and WIN-03 accepts only a clean loopback pop-out URL',async()=>{
+  const {readFileSync}=await import('node:fs')
+  const {normalizeCompanion,normalizeCompanionPopoutUrl}=await import('../src/storage.js')
+  const source=readFileSync(new URL('../src/Settings.jsx',import.meta.url),'utf8')
+  assert.match(source,/function AlertSettings/)
+  assert.match(source,/<AlertSettings \{\.\.\.\{t,prefs,setPrefs\}\}\/>/)
+  const alerts=source.slice(source.indexOf('function AlertSettings'),source.indexOf('function CompanionSettings'))
+  assert.ok(!/colorThresholds|warnThreshold|dangerThreshold/.test(alerts))
+  assert.match(source,/t\.colorThresholds/)
+  for(const bad of ['http://example.com:47821/popout','http://192.168.1.2:47821/popout','http://[::1]:47821/popout',
+    'http://127.0.0.1:47821/popout?token=secret','http://127.0.0.1:47821/popout#token=x','http://user:pw@127.0.0.1:47821/popout',
+    'http://127.0.0.1:0/popout','http://127.0.0.1:70000/popout','https://127.0.0.1:47821/popout','http://127.0.0.1.evil.test:1/popout'])
+    assert.equal(normalizeCompanionPopoutUrl(bad),'',bad)
+  const good='http://localhost:47821/popout'
+  assert.deepEqual(normalizeCompanion({popoutMode:'win03',popoutUrl:good}),{popoutMode:'win03',popoutUrl:good})
+  assert.deepEqual(normalizeCompanion({popoutMode:'other',popoutUrl:'http://127.0.0.1:1/popout?token=x'}),{popoutMode:'disabled',popoutUrl:''})
 })

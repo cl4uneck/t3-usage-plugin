@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / 'docs' / 'api'
 CATALOG = ROOT / 'mcp-tools.json'
+RUNTIME_CATALOG = ROOT.parents[1] / 'core' / 'mcp-tools.json'
 
 
 def expand(value, spec):
@@ -53,6 +54,10 @@ def verify(spec, expected):
             raise ValueError(label)
 
     check(json.loads(CATALOG.read_text(encoding='utf8')) == expected, 'MCP catalog drift')
+    check(not any('\u0400' <= ch <= '\u04ff' for ch in json.dumps(expected, ensure_ascii=False)),
+          'Use English descriptions in the companion MCP catalog')
+    check(RUNTIME_CATALOG.is_file() and RUNTIME_CATALOG.read_bytes() == CATALOG.read_bytes(),
+          'core/mcp-tools.json must match docs/api/mcp-tools.json byte-for-byte')
     tools = {t['name']: t for t in expected['tools']}
     allowed = {
         'list_providers', 'list_available_accounts', 'get_provider_limits',
@@ -112,5 +117,6 @@ if __name__ == '__main__':
     expected = catalog(spec)
     if args.write:
         CATALOG.write_bytes((json.dumps(expected, ensure_ascii=False, indent=2) + '\n').encode())
+        RUNTIME_CATALOG.write_bytes(CATALOG.read_bytes())
     else:
         verify(spec, expected)

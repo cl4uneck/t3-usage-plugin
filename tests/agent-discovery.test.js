@@ -4,7 +4,11 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {spawnSync, execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {randomUUID} from 'node:crypto'
+import {createIpcServer} from '../daemon/ipc.js'
+import {buildContractFixture} from '../core/projection.js'
 import {buildMcpRegistration, detectRegistrationConflict, applyRegistration, removeRegistration, diagnoseRegistration, parseTomlRegistration} from '../scripts/register-mcp.mjs'
 
 const validToml = value => assert.equal(spawnSync('python', ['-c', 'import sys, tomllib; tomllib.loads(sys.stdin.read())'], {input:value, encoding:'utf8'}).status, 0)
@@ -54,7 +58,7 @@ test('CLI dry run never modifies the supplied configuration', async () => {
     const config = join(dir, 'config.json')
     const original = '{"mcpServers": {}}\n'
     await writeFile(config, original)
-    const run = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket', '--dry-run'], {encoding: 'utf8'})
+    const run = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket', '--dry-run'], {encoding: 'utf8'})
     assert.equal(run.status, 0, run.stderr)
     assert.match(run.stdout, /Dry run: added/)
     assert.equal(await readFile(config, 'utf8'), original)
@@ -74,7 +78,7 @@ test('Codex TOML registration preserves other sections, handles conflicts and re
     const original = '# Codex settings\nmodel = "example"\n\n[mcp_servers.other]\ncommand = "other" # keep\n'
     await writeFile(config, original)
     const run = (...args) => { const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'}); if (result.status === 0 && args.includes('--apply')) validToml(readFileSync(config, 'utf8')); return result }
-    const options = ['--mcp-entry', 'Z:\\example\\daemon\\mcp.js', '--ipc-path', 'D:\\pipe\\"socket"']
+    const options = ['--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', 'D:\\pipe\\"socket"']
     assert.equal(JSON.parse(run('--diagnose').stdout).registered, false)
     assert.match(run(...options, '--dry-run').stdout, /added/)
     assert.equal(await readFile(config, 'utf8'), original)
@@ -144,7 +148,7 @@ settings = { enabled = true, label = "work" }
 `
     await writeFile(config, original)
     const run = (...args) => { const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'}); if (result.status === 0 && args.includes('--apply')) validToml(readFileSync(config, 'utf8')); return result }
-    const options = ['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket']
+    const options = ['--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket']
     let applied
     for (const args of [['--diagnose'], [...options, '--apply'], [...options, '--apply'], ['--remove', '--apply']]) {
       const result = run(...args)
@@ -170,7 +174,7 @@ test('dotted and inline registrations are diagnosed and cannot be overwritten', 
   try {
     const file = join(dir, 'config.toml')
     const run = (...args) => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', file, ...args], {encoding:'utf8'})
-    const options = ['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket']
+    const options = ['--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket']
     for (const original of ['mcp_servers.t3-usage-monitor.command = "node"\n', '[mcp_servers]\n"t3-usage-monitor" = { command = "node", args = ["a"] }\n', 'mcp_servers = { t3-usage-monitor = { command = "node" } }\n', '[mcp_servers]\nt3-usage-monitor.env.T3_UM_IPC_PATH = "x"\n']) {
       await writeFile(file, original)
       assert.equal(JSON.parse(run('--diagnose').stdout).registered, true)
@@ -190,7 +194,7 @@ test('quoted bracket headers and nested array tables survive edits and comments 
     const original = `[projects."D:\\\\work\\\\[foo]"]\nlabel = "x"\n[projects.'[demo]']\nname = "x"\n[[items]]\n[items.env]\na = "1"\n[[items]]\n[items.env]\na = "2"\n`
     await writeFile(file, original)
     const run = (...args) => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', file, ...args], {encoding:'utf8'})
-    assert.equal(run('--apply', '--mcp-entry', '/adapter', '--ipc-path', '/socket').status, 0)
+    assert.equal(run('--apply', '--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket').status, 0)
     let text = await readFile(file, 'utf8')
     assert.ok(text.startsWith(original))
     const validate = value => assert.equal(spawnSync('python', ['-c', 'import sys, tomllib; tomllib.loads(sys.stdin.read())'], {input:value, encoding:'utf8'}).status, 0)
@@ -217,7 +221,7 @@ test('TOML apply and remove preserve trailing bytes across two cycles', async ()
     for (const original of ['# comment\n[projects.example]\ntrust_level = "trusted"\n', '[project]\r\nname = "example"\r\n', '[project]\nname = "example"\n\n']) {
       await writeFile(config, original)
       for (let cycle = 0; cycle < 2; cycle++) {
-        for (const args of [['--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket', '--apply'], ['--remove', '--apply']]) {
+        for (const args of [['--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket', '--apply'], ['--remove', '--apply']]) {
           const result = spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, ...args], {encoding: 'utf8'})
           assert.equal(result.status, 0, result.stderr)
           validToml(await readFile(config, 'utf8'))
@@ -227,7 +231,7 @@ test('TOML apply and remove preserve trailing bytes across two cycles', async ()
     }
     for (const trailing of ['\n# Keep this unrelated reminder\n', '\n# Keep this unrelated reminder']) {
       await writeFile(config, '[project]\nname = "example"\n')
-      assert.equal(spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--mcp-entry', '/adapter.mjs', '--ipc-path', '/socket', '--apply'], {encoding: 'utf8'}).status, 0)
+      assert.equal(spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--mcp-entry', resolve('daemon/mcp.js'), '--ipc-path', '/socket', '--apply'], {encoding: 'utf8'}).status, 0)
       await writeFile(config, (await readFile(config, 'utf8')) + trailing)
       assert.equal(spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), '--config', config, '--remove', '--apply'], {encoding: 'utf8'}).status, 0)
       const after = await readFile(config, 'utf8')
@@ -235,4 +239,68 @@ test('TOML apply and remove preserve trailing bytes across two cycles', async ()
       validToml(after)
     }
   } finally { await rm(dir, {recursive: true, force: true}) }
+})
+
+test('CLI validates installed entry and installs only the requested read skill', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-skill-'))
+  t.after(() => rm(dir, {recursive:true, force:true}))
+  const run = (...args) => spawnSync(process.execPath, [resolve('scripts/register-mcp.mjs'), ...args], {encoding:'utf8'})
+  const missing = run('--config', join(dir, 'config.json'), '--mcp-entry', join(dir, 'missing.js'), '--ipc-path', '/socket')
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /--mcp-entry.*missing/)
+  const destination = join(dir, 't3-usage-monitor-read', 'SKILL.md')
+  const dryRun = run('--install-skill', dir, '--dry-run')
+  assert.equal(dryRun.status, 0)
+  await assert.rejects(readFile(destination), {code:'ENOENT'})
+  const applied = run('--install-skill', dir, '--apply')
+  assert.equal(applied.status, 0)
+  assert.match(applied.stdout, /fresh session/)
+  assert.equal(await readFile(destination, 'utf8'), await readFile('skills/t3-usage-monitor-read/SKILL.md', 'utf8'))
+  assert.equal(run('--install-skill', dir, '--apply').status, 0)
+  await writeFile(destination, 'custom')
+  assert.equal(run('--install-skill', dir, '--apply').status, 1)
+  assert.equal(await readFile(destination, 'utf8'), 'custom')
+})
+
+test('diagnostics probe the live local adapter, respect grants and never report credentials', {timeout:15000}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'monitor-probe-'))
+  const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\probe-' + randomUUID() : join(dir, 'probe.sock')
+  const token = randomUUID(), tokenFile = join(dir, 'token')
+  await writeFile(tokenFile, token + '\n')
+  const permissions = {scopes:['quota:read'], allowedOperations:['quotas'], allowedEnvironments:['local']}
+  const server = createIpcServer({socketPath, readerGrants:new Map([[token, permissions]])})
+  t.after(async () => { await server.close(); await rm(dir, {recursive:true, force:true}) })
+  await server.start()
+  const state = buildContractFixture()
+  state.generatedAt = new Date().toISOString()
+  state.expiresAt = new Date(Date.now() + 60_000).toISOString()
+  for (const account of state.accounts) {
+    for (const row of [account, ...account.groups.flatMap(group => group.windows)]) {
+      row.checkedAt = state.generatedAt
+      row.validUntil = state.expiresAt
+      delete row.resetsAt
+    }
+  }
+  server.setAuthoritativeSnapshot(state)
+  async function diagnose(file) {
+    const options = file ? ['--ipc-path', socketPath, '--read-token-file', tokenFile] : []
+    const {stdout, stderr} = await promisify(execFile)(process.execPath,
+      [resolve('scripts/register-mcp.mjs'), '--diagnose', ...options], {
+        windowsHide:true, timeout:6500, env:file ? {} : {T3_UM_IPC_PATH:socketPath, T3_UM_READ_TOKEN:token}})
+    for (const sensitive of [token, dir, socketPath, 'Studio']) assert.ok(!(stdout + stderr).includes(sensitive))
+    return JSON.parse(stdout)
+  }
+  for (const file of [true, false]) {
+    const report = await diagnose(file)
+    assert.equal(report.protocolVersion, '2025-11-25')
+    assert.equal(report.toolCount, 1)
+    assert.deepEqual(report.toolNames, ['get_provider_limits'])
+    assert.equal(report.source, 'online')
+    assert.equal(report.freshness, 'fresh')
+    assert.equal(report.newSessionRequired, true)
+  }
+  await server.close()
+  const offline = await diagnose(true)
+  assert.equal(offline.status, 'not_running')
+  assert.equal(offline.ipcAvailable, false)
 })

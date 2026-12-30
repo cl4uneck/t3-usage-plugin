@@ -4,12 +4,82 @@ import {chmodSync, lstatSync, mkdirSync} from 'node:fs'
 import {homedir, tmpdir} from 'node:os'
 import {dirname, join, isAbsolute} from 'node:path'
 import {EventEmitter, once} from 'node:events'
+import {isDeepStrictEqual} from 'node:util'
+import {validSnapshot} from '../core/projection.js'
 
 const frameLimit = 2 * 1024 * 1024
 const windows = process.platform === 'win32'
 const hash = value => createHash('sha256').update(value).digest()
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isVersion = value => Number.isSafeInteger(value) && value >= 0
+const isEpoch = value => isVersion(value) || (typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value))
+
+function grantFor(grants, token) {
+  const profile = typeof grants === 'function' ? grants(token) : grants.get(token)
+  if (!isObject(profile) || profile.revoked || (profile.expiresAt != null &&
+      !(new Date(profile.expiresAt).getTime() > Date.now()))) return null
+  const permissions = profile.permissions ?? profile
+  if (!Array.isArray(permissions.scopes) || !Array.isArray(permissions.allowedEnvironments)) return null
+  return pick(permissions, ['scopes', 'allowedEnvironments', 'allowedRuns', 'allowedOperations', 'allowedTools',
+    'allowAccountNames', 'allowSnapshot', 'allowHistory', 'allowAgents'])
+}
+
+function pick(row, keys) {
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]))
+}
+
+// An IPC reader can speak the protocol directly, without using the MCP client.
+// Limit the data here as well as sending the service profile on each read.
+function scopedSnapshot(snapshot, permissions) {
+  if (!snapshot || !permissions.allowedEnvironments.includes(snapshot.environment)) return null
+  const allowed = scope => permissions.scopes.includes(scope + ':read')
+  const quotas = allowed('quota') || allowed('advice') || (allowed('display') && permissions.allowSnapshot)
+  const history = permissions.allowHistory === true
+  const visible = row => !row.hidden && (row.environment === undefined || row.environment === snapshot.environment)
+  const result = pick(snapshot, ['environment', 'epoch', 'sequence', 'snapshotVersion', 'source', 'generatedAt',
+    'expiresAt', 'freshnessMs', 'coverage'])
+  const measurement = ['quality', 'checkedAt', 'validUntil', 'reenabledAt']
+  if (allowed('inventory')) result.providers = (snapshot.providers ?? []).filter(visible)
+    .map(row => pick(row, ['provider', 'driver', 'capabilities']))
+  if (quotas || allowed('inventory') || (allowed('usage') && history)) {
+    result.accounts = snapshot.accounts.filter(visible).map(row => {
+      const account = pick(row, ['provider', 'account', 'status', ...measurement])
+      if (permissions.allowAccountNames) account.displayAlias = row.displayAlias
+      if (quotas) account.groups = (row.groups ?? []).filter(visible).map(group => ({
+        group:group.group, requiredWindows:group.requiredWindows,
+        partial:group.partial || group.windows.some(item => !visible(item)),
+        windows:group.windows.filter(visible).map(item => {
+          const win = pick(item, ['window', 'period', 'unit', ...measurement, 'remaining', 'limit',
+            'resetsAt', 'resetState', 'observedAt', 'basis'])
+          if (item.forecast) win.forecast = pick(item.forecast, history ? ['risk', 'depletionAt', 'samples'] : ['risk'])
+          return win
+        }),
+      }))
+      return account
+    })
+  }
+  if (allowed('advice') && snapshot.policy?.routes) result.policy = {
+    ...pick(snapshot.policy, ['version', 'minRemainingPercent', 'allowPaid']),
+    routes:snapshot.policy.routes.filter(visible).map(row => pick(row, ['provider', 'account', 'group',
+      'roles', 'complexities', 'models', 'paid', 'priority'])),
+  }
+  if (allowed('usage') && history) result.usage = (snapshot.usage ?? []).filter(row => visible(row) &&
+    Array.isArray(row.sources) && row.sources.every(item => visible(item) &&
+      result.accounts.some(account => account.provider === item.provider && account.account === item.account)))
+    .map(row => ({...pick(row, ['range', 'driver', 'model', 'start', 'end', 'uncachedInput', 'cacheRead',
+      'cacheWrite', 'output', 'estimatedUsd', 'pricing']), sources:row.sources.map(item => pick(item, ['provider', 'account']))}))
+  if (allowed('agents') && permissions.allowAgents) {
+    const agents = (snapshot.agents ?? []).filter(row => permissions.allowedRuns?.includes(row.run) &&
+      (row.environment === undefined || row.environment === snapshot.environment))
+    const incomplete = new Set(agents.filter(row => row.hidden || row.complete !== true).map(row => row.run))
+    result.agents = agents.filter(visible).map(row => {
+      const agent = pick(row, ['run', 'agent', 'parent', 'role', 'ownTokens', 'inclusiveTokens', 'attribution', 'complete'])
+      if (incomplete.has(row.run)) Object.assign(agent, {parent:null, inclusiveTokens:null, complete:false})
+      return agent
+    })
+  }
+  return result
+}
 
 function checkLimit(bytes) {
   if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > frameLimit) {
@@ -91,23 +161,31 @@ function credentials(publishToken, readToken) {
 // invalidations only and fetch the latest state explicitly with read().
 export function createIpcServer({
   socketPath, publishToken, readToken, timeoutMs = 90_000, maxFrameBytes = frameLimit,
+  readerGrants, publisherGrants, requireNormalized = false,
 } = {}) {
   const path = endpoint(socketPath)
   checkLimit(maxFrameBytes)
   const events = new EventEmitter()
-  let tokens = credentials(publishToken, readToken)
+  let tokens = credentials(publishToken ?? (publisherGrants || readerGrants ? randomBytes(32).toString('hex') : undefined),
+    readToken ?? (readerGrants ? randomBytes(32).toString('hex') : undefined))
   const clients = new Set()
   const subscribers = new Set()
   let publisher = null
   let epoch = null
+  let publisherEpoch = 0
+  let authoritative = false
+  let localSnapshot = false
+  const retired = new Set()
   let snapshot = null
   let lastSnapshotAt = null
   let lastContactAt = null
   let deadline, expiry
 
   function state() {
-    return {epoch, publisherStatus: publisher ? 'connected' : 'disconnected',
-      needsFullSync: !publisher || snapshot === null, lastContactAt, lastSnapshotAt, snapshot}
+    const connected = publisher || authoritative
+    return {epoch, publisherStatus: connected ? 'connected' : 'disconnected',
+      needsFullSync: !connected || snapshot === null, lastContactAt, lastSnapshotAt,
+      snapshot:!connected && snapshot?.environment ? {...snapshot, source:'disconnected'} : snapshot}
   }
 
   function changed() {
@@ -116,6 +194,7 @@ export function createIpcServer({
   }
 
   function clearSnapshot() {
+    authoritative = localSnapshot = false
     snapshot = lastSnapshotAt = lastContactAt = null
     clearTimeout(expiry)
   }
@@ -144,15 +223,58 @@ export function createIpcServer({
   function begin(socket, nextEpoch) {
     if (publisher !== socket) publisher?.destroy()
     publisher = socket
-    epoch = nextEpoch
+    epoch = publisherEpoch = nextEpoch
     clearSnapshot()
     contact()
     changed()
   }
 
+  function setAuthoritativeSnapshot(value, {epoch:nextEpoch = value?.epoch,
+    sequence = value?.sequence ?? value?.snapshotVersion, source = 'collector', allowUnchanged = false} = {}) {
+    if (!isEpoch(nextEpoch) || !isVersion(sequence) || !isObject(value) ||
+        (value.epoch !== undefined && !isEpoch(value.epoch)) ||
+        (value.sequence !== undefined && value.sequence !== sequence) ||
+        (value.snapshotVersion !== undefined && value.snapshotVersion !== sequence))
+      throw new Error('invalid_snapshot')
+    const legacy = !requireNormalized && !readerGrants && source === 'publisher' &&
+      value.environment === undefined && value.accounts === undefined && Array.isArray(value.sources) &&
+      value.sources.length > 0 && value.sources.every(row => isObject(row) && typeof row.id === 'string' && row.id)
+    if (!legacy && !validSnapshot(value)) throw new Error('invalid_snapshot')
+    if (source !== 'publisher' && publisher) throw new Error('publisher_active')
+    if (retired.has(nextEpoch) || (isVersion(epoch) && isVersion(nextEpoch) && nextEpoch < epoch))
+      throw new Error('stale_epoch')
+    const next = structuredClone(value)
+    if (!legacy) {
+      delete next.now
+      delete next.rows
+      Object.assign(next, {epoch:String(nextEpoch), sequence, snapshotVersion:sequence})
+    }
+    if (nextEpoch === epoch && snapshot && sequence <= snapshot.snapshotVersion) {
+      if (!allowUnchanged || !localSnapshot || !isDeepStrictEqual(snapshot, next)) throw new Error('stale_snapshot')
+      if (!authoritative) {
+        authoritative = true
+        changed()
+      }
+      return
+    }
+    const now = new Date().toISOString()
+    encode({...state(), epoch:nextEpoch, publisherStatus:'disconnected', needsFullSync:false,
+      lastSnapshotAt:now, lastContactAt:now, snapshot:next}, maxFrameBytes)
+    if (epoch !== null && epoch !== nextEpoch) retired.add(epoch)
+    epoch = nextEpoch
+    if (isVersion(epoch)) publisherEpoch = epoch
+    clearTimeout(expiry)
+    localSnapshot = source !== 'publisher'
+    authoritative = localSnapshot && source !== 'disconnected'
+    snapshot = next
+    lastContactAt = lastSnapshotAt = now
+    if (publisher) contact()
+    changed()
+  }
+
   const server = createServer(socket => {
     clients.add(socket)
-    let role
+    let role, grantToken, publisherGrant
     let queued = false
     function notify() {
       if (queued || !socket.writable) return
@@ -180,27 +302,41 @@ export function createIpcServer({
       if (!role) {
         const expected = frame.role === 'publisher' ? tokens.publisher :
           frame.role === 'reader' ? tokens.reader : null
-        if (frame.type !== 'auth' || !expected || typeof frame.token !== 'string' ||
-            !timingSafeEqual(hash(frame.token), expected)) {
+        if (frame.type !== 'auth' || !expected || typeof frame.token !== 'string' || !frame.token)
           return socket.end('{"error":"unauthorized"}\n')
+        let permissions
+        if (frame.role === 'reader' && readerGrants) {
+          grantToken = frame.token
+          permissions = grantFor(readerGrants, grantToken)
+          if (!permissions) return socket.end('{"error":"unauthorized"}\n')
+        } else if (!timingSafeEqual(hash(frame.token), expected)) {
+          if (frame.role !== 'publisher' || !publisherGrants || !grantFor(publisherGrants, frame.token))
+            return socket.end('{"error":"unauthorized"}\n')
+          publisherGrant = frame.token
         }
         if (frame.role === 'publisher') {
-          const next = frame.epoch ?? (epoch ?? 0) + 1
-          if (!isVersion(next) || (epoch !== null && next <= epoch)) {
+          const next = frame.epoch ?? publisherEpoch + 1
+          if (!isVersion(next) || (epoch !== null && next <= publisherEpoch)) {
             return socket.end('{"error":"stale_epoch"}\n')
           }
           begin(socket, next)
         }
         role = frame.role
         socket.setTimeout(0)
-        return reply({epoch})
+        return reply({epoch, permissions})
       }
       if (role === 'reader') {
         if (frame.type === 'subscribe') subscribers.add(notify)
         else if (frame.type !== 'read') return reject('forbidden')
-        return reply(state())
+        if (!readerGrants) return reply(state())
+        const permissions = grantFor(readerGrants, grantToken)
+        if (!permissions) return socket.end('{"error":"unauthorized"}\n')
+        const sync = state()
+        return reply({...sync, permissions, snapshot:scopedSnapshot(sync.snapshot, permissions)})
       }
       if (socket !== publisher) return socket.destroy()
+      const profile = publisherGrant && grantFor(publisherGrants, publisherGrant)
+      if (publisherGrant && !profile) return socket.end('{"error":"unauthorized"}\n')
       if (frame.type === 'heartbeat') {
         contact()
         return reply({epoch})
@@ -210,23 +346,14 @@ export function createIpcServer({
       if (frame.full !== true) return reject('full_sync_required')
       const next = frame.snapshot
       if (!isObject(next) || !isVersion(next.snapshotVersion)) return reject('invalid_snapshot')
-      if (frame.epoch === epoch && snapshot && next.snapshotVersion <= snapshot.snapshotVersion) {
-        return reject('stale_snapshot')
-      }
-      const now = new Date().toISOString()
-      // Reject anything that would no longer fit in a read response.
+      if (profile && !profile.allowedEnvironments.includes(next.environment)) return reject('forbidden')
       try {
-        encode({...state(), epoch: frame.epoch, publisherStatus: 'disconnected', needsFullSync: false,
-          lastSnapshotAt: now, lastContactAt: now, snapshot: next}, maxFrameBytes)
+        setAuthoritativeSnapshot(next, {epoch:frame.epoch, sequence:next.snapshotVersion, source:'publisher'})
       } catch (error) {
-        return reject(error.message === 'frame_too_large' ? 'frame_too_large' : 'invalid_snapshot')
+        return reject(['stale_snapshot', 'stale_epoch', 'frame_too_large'].includes(error.message)
+          ? error.message : 'invalid_snapshot')
       }
-      if (frame.epoch > epoch) begin(socket, frame.epoch)
-      snapshot = next
-      lastSnapshotAt = now
-      contact()
       reply({epoch, snapshotVersion: next.snapshotVersion})
-      changed()
     }
     receive(socket, maxFrameBytes, frame => {
       if (socket.writableEnded) return socket.destroy()
@@ -244,6 +371,12 @@ export function createIpcServer({
 
   return Object.assign(events, {
     socketPath: path,
+    setAuthoritativeSnapshot,
+    markOffline() {
+      if (publisher || !localSnapshot || !authoritative) return
+      authoritative = false
+      changed()
+    },
     getState: () => structuredClone(state()),
     async start() {
       if (!windows) prepareDirectory(path)
@@ -260,6 +393,8 @@ export function createIpcServer({
     revokeAccess({clearSnapshot = true} = {}) {
       const fresh = {publishToken: randomBytes(32).toString('hex'), readToken: randomBytes(32).toString('hex')}
       tokens = credentials(fresh.publishToken, fresh.readToken)
+      if (readerGrants instanceof Map) readerGrants.clear()
+      if (publisherGrants instanceof Map) publisherGrants.clear()
       closeClients(clearSnapshot)
       events.emit('revoked')
       return fresh

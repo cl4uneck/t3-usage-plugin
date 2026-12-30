@@ -18,6 +18,10 @@ export function releaseVersion(version) {
   return {version, prerelease: version.startsWith('0.') || version.includes('-')}
 }
 
+export function companionArchive(version) {
+  return 't3-usage-monitor-companion-v' + releaseVersion(version).version + '.zip'
+}
+
 export function releaseInfo(pkg, lock, frontend, tag) {
   if (typeof frontend === 'string' && tag === undefined) {
     tag = frontend
@@ -84,6 +88,7 @@ function main([mode, value, ...extra]) {
   const notes = releaseNotes(readFileSync('CHANGELOG.md', 'utf8').replaceAll('\r\n', '\n'), version)
   if (mode === 'notes') {
     console.log(notes)
+    console.log('\nOptional companion (Node.js 22 or later) — `' + companionArchive(version) + '`.')
     if (process.env.GITHUB_SHA) console.log('\nCommit: `' + process.env.GITHUB_SHA + '`')
     console.log('\nInstallation and updates: [README.md](https://github.com/' +
       (process.env.GITHUB_REPOSITORY || 'cl4uneck/t3-usage-plugin') + '/blob/' + value + '/README.md).')

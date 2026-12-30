@@ -7,13 +7,18 @@
     if (!$dir) { $dir = Join-Path $env:USERPROFILE 't3code-usage-monitor' }
     $version = $env:T3_CODE_VERSION
     $sourceBuild = $false
+    $companionAction = $null
 
     for ($i = 0; $i -lt $args.Count; $i++) {
         switch -Regex ($args[$i]) {
             '^--?source-?build$' { $sourceBuild = $true }
+            '^--?(with|uninstall)-?companion$' {
+                if ($companionAction) { throw 'Choose one companion action.' }
+                $companionAction = '--' + $Matches[1].ToLowerInvariant() + '-companion'
+            }
             '^--?dir$' { $dir = $args[++$i]; if (!$dir) { throw 'Missing directory' } }
             '^--?(t3-)?version$' { $version = $args[++$i]; if (!$version) { throw 'Missing version' } }
-            '^(-h|--help)$' { Write-Host 'install.ps1 [--version 0.1.18] [--dir PATH] [--source-build]'; return }
+            '^(-h|--help)$' { Write-Host 'install.ps1 [--version 0.1.18] [--dir PATH] [--source-build] [-WithCompanion | -UninstallCompanion]'; return }
             default {
                 if ($args[$i] -like '-*') { throw "Unknown option $($args[$i])" }
                 $version = $args[$i]
@@ -125,6 +130,31 @@
         } finally { $archive.Dispose() }
     }
 
+    if ($companionAction) {
+        if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) { throw 'The companion requires Node.js 22 or later.' }
+        & node.exe -e 'process.exit(parseInt(process.versions.node,10) >= 22 ? 0 : 1)'
+        if ($LASTEXITCODE) { throw 'The companion requires Node.js 22 or later.' }
+        if ($companionAction -eq '--uninstall-companion') {
+            $folder = Join-Path $dir 'companion'
+            if (!(Test-Path -LiteralPath $folder)) { Write-Host 'Companion is not installed.'; return }
+            $folder = (Get-Item -LiteralPath $folder -Force).FullName
+            $marker = Join-Path $folder '.t3-usage-monitor'
+            foreach ($path in @($folder, $marker, (Join-Path $folder 'daemon'), (Join-Path $folder 'daemon/index.js'))) {
+                if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw 'Refusing to remove a linked companion folder or file.'
+                }
+            }
+            if ([IO.File]::ReadAllText($marker) -cne "T3 Usage Monitor Companion`n") { throw 'Unmanaged companion folder.' }
+            Push-Location -LiteralPath $folder
+            try {
+                & node.exe daemon/index.js cleanup
+                if ($LASTEXITCODE) { throw 'Companion cleanup failed. Stop the daemon and retry.' }
+            } finally { Pop-Location }
+            Remove-Item -LiteralPath $folder -Recurse -Force
+            Write-Host 'Companion removed.'
+            return
+        }
+    }
     if (!$version) { $version = Find-T3DesktopVersion }
     if ($version) {
         $version = $version -replace '^v', ''
@@ -135,10 +165,12 @@
     $dir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir))
     $options = @('--dir', $dir)
     if ($version) { $options += @('--version', $version) }
-    if ($sourceBuild -and $PSCommandPath -and $PSScriptRoot) {
+    if ($companionAction) { $options += $companionAction }
+    if (($sourceBuild -or $companionAction) -and $PSCommandPath -and $PSScriptRoot) {
         $installer = Join-Path $PSScriptRoot 'install.mjs'
         if (Test-Path -LiteralPath $installer -PathType Leaf) {
-            & node.exe $installer @options --source-build
+            if ($sourceBuild) { $options += '--source-build' }
+            & node.exe $installer @options
             if ($LASTEXITCODE) { throw "Installation failed ($LASTEXITCODE)" }
             return
         }
@@ -159,7 +191,7 @@
         $tag = $release.tag_name
         if (!$tag -or $tag -notmatch '^v\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$') { throw 'No compatible release.' }
         $frontend = "t3-usage-monitor-frontend-$tag-t3-$version.zip"
-        if (!$sourceBuild -and $version -and $release.assets.name -ccontains $frontend) {
+        if (!$companionAction -and !$sourceBuild -and $version -and $release.assets.name -ccontains $frontend) {
             $name = $frontend
         } else {
             $name = "t3-usage-monitor-module-$tag.zip"
@@ -183,7 +215,7 @@
         $unpacked = Join-Path $stage 'unpacked'
         Expand-SafeZip $zip $unpacked
         if ($name -ne $frontend) {
-            if ($sourceBuild -or $version) { $options += '--source-build' }
+            if ($sourceBuild -or (!$companionAction -and $version)) { $options += '--source-build' }
             & node.exe (Join-Path $unpacked 'install.mjs') @options
             if ($LASTEXITCODE) { throw "Installation failed ($LASTEXITCODE)" }
             return

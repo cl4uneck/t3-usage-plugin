@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_ALERT_CONFIG, alertEventKey, clearAlertLog, createAlertState,
-  evaluateAlerts, recordDeliveryResult
+  evaluateAlerts, recordDeliveryResult, serializeAlertState, hydrateAlertState, getNextEvaluationTime,
+  cancelAccountAlerts, clearAlertJournal, restoredAlertRows
 } from '../core/alerts.js'
 
 const minute = 60_000
@@ -238,4 +239,30 @@ test('alert log and seen keys are bounded to prevent unbounded memory growth', (
   assert.equal(Object.keys(state.seen).length, 2000)
   assert.equal(state.seen[alertEventKey({...target, cycleId: 'c1', eventType: 'warn', offset: 20})], undefined)
   assert.equal(state.seen[alertEventKey({...target, cycleId: 'c2100', eventType: 'warn', offset: 20})], true)
+})
+
+test('restored plans reconcile sleep, honor selection and never persist account labels', () => {
+  const rows = [timed(0, 0)]
+  const initial = run(rows)
+  assert.equal(getNextEvaluationTime(initial.state, rows, {}, at(0)), at(30))
+  const asleep = hydrateAlertState(JSON.stringify(serializeAlertState(initial.state)))
+  assert.deepEqual(asleep, initial.state)
+  assert.equal(getNextEvaluationTime(asleep, rows, {}, at(57)), at(57))
+  const woke = run(restoredAlertRows(asleep), 57, asleep, {includeAccountNames:true})
+  assert.deepEqual(types(woke), ['pre-reset-summary'])
+  const copy = serializeAlertState(woke.state)
+  assert.deepEqual(copy.log[0].offsets, [30, 15, 5])
+  assert.doesNotMatch(JSON.stringify(copy), /Private label/)
+  const cleared = clearAlertJournal(hydrateAlertState(copy))
+  assert.deepEqual(cleared.log, [])
+  assert.equal(getNextEvaluationTime(cleared, rows, {}, at(57)), at(60))
+  assert.equal(getNextEvaluationTime(cleared, rows, {selectedTargets:[]}, at(57)), null)
+  assert.equal(getNextEvaluationTime(cleared, rows, {enabled:false}, at(57)), null)
+  const done = run(rows, 60, cleared)
+  assert.deepEqual(types(done), ['expected-reset'])
+  assert.equal(getNextEvaluationTime(done.state, rows, {}, at(60)), null)
+  const cancelled = cancelAccountAlerts(cleared, JSON.stringify(['local', 'one', 1]))
+  assert.deepEqual(restoredAlertRows(cancelled), [])
+  assert.deepEqual(hydrateAlertState({windows:{bad:{}}, seen:{junk:true}, log:[null]}), createAlertState())
+  assert.deepEqual(hydrateAlertState('{'), createAlertState())
 })

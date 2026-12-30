@@ -1,5 +1,19 @@
 import {useEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
+import {normalizeCompanionPopoutUrl} from './storage.js'
+
+export function openCompanionPopout(raw, win = globalThis.window) {
+  const url = normalizeCompanionPopoutUrl(raw)
+  if (!url) return {ok:false, reason:'WIN03_UNAVAILABLE', fallbackToWin03:true}
+  try {
+    // With noopener some browsers return null even for a successful launch.
+    const opened = win.open(url, 't3-usage-monitor-popout', 'noopener,noreferrer,width=460,height=640')
+    if (opened) return {ok:true}
+    return {ok:false, reason:'POPOUT_BLOCKED', unconfirmed:true}
+  } catch {
+    return {ok:false, reason:'POPOUT_BLOCKED'}
+  }
+}
 
 export function detectPopoutSupport(win = globalThis.window) {
   if (typeof win?.documentPictureInPicture?.requestWindow === 'function')

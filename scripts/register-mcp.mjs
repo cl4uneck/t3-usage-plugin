@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -264,25 +265,118 @@ export function updateTomlRegistration(text, parsed, entry) {
   return result + (result && !result.endsWith('\n') ? newline : '') + block.replaceAll('\n', newline)
 }
 
+const reads = {
+  get_provider_limits:{limit:1}, get_reset_times:{limit:1}, list_providers:{limit:1},
+  list_available_accounts:{limit:1}, predict_quota_exhaustion:{limit:1}, get_usage_summary:{range:'24h', limit:1},
+  recommend_provider:{role:'worker', complexity:'medium'}, check_delegation_budget:null, get_agent_usage:null,
+}
+
+// Do not execute commands from inspected configurations. Only the bundled
+// adapter or the explicitly selected entry receives the IPC credential.
+async function probe(entry, ipcPath, token, scopes, environment) {
+  const offline = {status:'not_running', ipcAvailable:false, source:'offline', freshness:'unknown'}
+  const child = spawn(process.execPath, [entry], {windowsHide:true, stdio:['pipe', 'pipe', 'ignore'],
+    env:{T3_UM_IPC_PATH:ipcPath, T3_UM_READ_TOKEN:token, T3_UM_SCOPES:scopes.join(','),
+      T3_UM_ENVIRONMENTS:environment}})
+  const timer = setTimeout(() => child.kill(), 4500)
+  child.once('error', () => child.stdout.destroy())
+  child.stdin.on('error', () => {})
+  let buffer = '', bytes = 0
+  child.stdout.setEncoding('utf8')
+  const chunks = child.stdout[Symbol.asyncIterator]()
+  const send = (id, method, params) => child.stdin.write(JSON.stringify({jsonrpc:'2.0', id, method, params}) + '\n')
+  async function ask(id, method, params) {
+    send(id, method, params)
+    for (;;) {
+      while (!buffer.includes('\n')) {
+        const {value, done} = await chunks.next()
+        if (done || (bytes += Buffer.byteLength(value)) > 512 * 1024) throw Error()
+        buffer += value
+      }
+      const end = buffer.indexOf('\n')
+      const frame = JSON.parse(buffer.slice(0, end))
+      buffer = buffer.slice(end + 1)
+      if (frame.id === id) return frame.result
+    }
+  }
+  try {
+    const {protocolVersion} = await ask(1, 'initialize', {protocolVersion:'2025-11-25',
+      capabilities:{}, clientInfo:{name:'monitor-diagnostics', version:'1'}})
+    if (!['2025-11-25', '2026-07-28'].includes(protocolVersion)) return offline
+    send(undefined, 'notifications/initialized', {})
+    const {tools} = await ask(2, 'tools/list', {})
+    if (!Array.isArray(tools)) return offline
+    const toolNames = tools.map(tool => tool.name).filter(name => typeof name === 'string' && Object.hasOwn(reads, name))
+    const result = {protocolVersion, protocol:protocolVersion, toolNames, tools:toolNames, toolCount:toolNames.length,
+      status:'connected', ipcAvailable:true, source:'unknown', freshness:'unknown'}
+    const name = toolNames.find(name => reads[name])
+    if (!name) return result
+    const response = await ask(3, 'tools/call', {name, arguments:{environment, ...reads[name]}})
+    const meta = response?.structuredContent?.meta
+    if (!meta) return {...result, status:'offline', source:'offline'}
+    const reasons = new Set(meta.reasons)
+    result.source = ['online', 'disconnected', 'unknown'].includes(meta.source) ? meta.source : 'unknown'
+    result.freshness = result.source !== 'online' || reasons.has('stale') || reasons.has('reset_due') ? 'stale' :
+      meta.coverage === 'unavailable' || reasons.has('unverified') ? 'unavailable' : 'fresh'
+    return result
+  } catch { return offline }
+  finally {
+    clearTimeout(timer)
+    child.stdin.end()
+    child.kill()
+  }
+}
+
+async function installSkill(target, apply, force) {
+  const directory = resolve(target, 't3-usage-monitor-read')
+  const path = resolve(directory, 'SKILL.md')
+  const body = await readFile(new URL('../skills/t3-usage-monitor-read/SKILL.md', import.meta.url), 'utf8')
+  let existing
+  try { existing = await readFile(path, 'utf8') } catch (err) { if (err.code !== 'ENOENT') throw err }
+  if (existing !== undefined && existing !== body && !force) throw Error('Cannot modify a different skill without --force.')
+  if (apply && existing !== body) {
+    await mkdir(directory, {recursive:true})
+    await writeFile(path, body, {mode:0o600, flag:force ? 'w' : 'wx'})
+  }
+  console.log((apply ? 'Applied' : 'Dry run') + ' skill installation. Start a fresh session to discover the skill.')
+}
+
 async function main(args) {
   const options = {apply: false, remove: false, diagnose: false, force: false}
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (['--apply', '--dry-run', '--remove', '--diagnose', '--force'].includes(arg)) options[arg.slice(2).replace('-', '')] = true
-    else if (['--config', '--scopes', '--mcp-entry', '--ipc-path'].includes(arg) && args[i + 1] && !args[i + 1].startsWith('--')) options[arg.slice(2)] = args[++i]
+    else if (['--config', '--scopes', '--mcp-entry', '--ipc-path', '--read-token-file', '--install-skill'].includes(arg) && args[i + 1] && !args[i + 1].startsWith('--')) options[arg.slice(2)] = args[++i]
     else throw new Error('Invalid argument')
   }
-  if (!options.config || (options.apply && options.dryrun) || (options.remove && options.diagnose)) throw new Error('Provide --config and choose compatible options')
+  if ((options.apply && options.dryrun) || (options.remove && options.diagnose)) throw new Error('Choose compatible options')
+  if (options['mcp-entry'] && !(await stat(options['mcp-entry']).catch(() => null))?.isFile())
+    throw new Error('Cannot modify or probe registration. The --mcp-entry file is missing.')
+  if (options['install-skill']) {
+    if (options.diagnose || options.remove) throw new Error('Choose compatible options')
+    return installSkill(options['install-skill'], options.apply, options.force)
+  }
+  if (!options.config && !options.diagnose) throw new Error('Provide --config')
   const isToml = /\.toml$/i.test(options.config)
   let config, text = '', parsed, missing = false
-  try { text = await readFile(options.config, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error; missing = true }
+  if (!options.config) missing = true
+  else try { text = await readFile(options.config, 'utf8') } catch (error) { if (error.code !== 'ENOENT') throw error; missing = true }
   if (isToml) { parsed = parseTomlRegistration(text); config = parsed.config }
   else { try { config = missing ? {} : JSON.parse(text) } catch { throw new Error('Unable to read JSON configuration') } }
   if (!config || Array.isArray(config) || typeof config !== 'object' || (config.mcpServers != null && (typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers)))) throw new Error('Invalid JSON configuration')
   if (options.diagnose) {
     const result = diagnoseRegistration(config, {expectedScopes: options.scopes ? list(options.scopes) : defaults})
+    const ipcPath = options['ipc-path'] ?? process.env.T3_UM_IPC_PATH
+    const token = options['read-token-file'] ? (await readFile(options['read-token-file'], 'utf8')).trim() : process.env.T3_UM_READ_TOKEN
+    const entry = options['mcp-entry'] ? resolve(options['mcp-entry']) : fileURLToPath(new URL('../daemon/mcp.js', import.meta.url))
+    const scopes = options.scopes ? list(options.scopes) : result.registered ? result.scopes.actual : defaults
+    const environment = list(config.mcpServers?.['t3-usage-monitor']?.env?.T3_UM_ENVIRONMENTS)[0] ?? 'local'
+    const live = ipcPath && token ? await probe(entry, ipcPath, token, scopes, environment) : {status:'not_checked'}
+    if (live.ipcAvailable === false) result.nextSteps.unshift('Check the local IPC publisher and permission.')
     // Paths, environment values, and other configuration contents are never printed.
-    console.log(JSON.stringify({registered: result.registered, stdioOnly: result.stdioOnly, missingScopes: result.scopes.missing, conflicts: result.conflicts, ipcAvailable: result.ipcAvailable, protocol: result.protocol, tools: result.tools, freshness: result.freshness, nextSteps: result.nextSteps}, null, 2))
+    console.log(JSON.stringify({registered: result.registered, stdioOnly: result.stdioOnly, missingScopes: result.scopes.missing,
+      conflicts: result.conflicts, ipcAvailable: result.ipcAvailable, protocol: result.protocol, tools: result.tools,
+      freshness: result.freshness, ...live, newSessionRequired:true, nextSteps: result.nextSteps}, null, 2))
     return
   }
   let result

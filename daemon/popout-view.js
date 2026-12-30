@@ -1,5 +1,4 @@
-// Runs in the standalone page. A bearer belongs only to this connection and
-// is never placed in a URL, the rendered HTML or persistent browser storage.
+// Exchange a display grant once. Subsequent reads use a same-origin HttpOnly cookie.
 function display() {
   const find = id => document.getElementById(id)
   const form = find('connect')
@@ -19,7 +18,8 @@ function display() {
 
   function draw({meta, data}) {
     const online = meta.source === 'online'
-    status.textContent = (online ? 'Connected' : 'Source disconnected · Last known values') +
+    const stale = meta.freshness === 'stale' || data.quotas.some(row => row.quality !== 'fresh')
+    status.textContent = (!online ? 'Source disconnected · Last known values' : stale ? 'Stale measurements' : 'Connected') +
       ' · ' + meta.coverage + ' · ' + new Date(meta.generatedAt).toLocaleTimeString()
     rows.replaceChildren()
     if (!data.quotas.length) rows.textContent = 'No quota measurements available.'
@@ -39,8 +39,8 @@ function display() {
     return meta
   }
 
-  async function connect(signal, token, environment) {
-    const headers = {Authorization:'Bearer ' + token, 'X-Monitor-Display':'1'}
+  async function connect(signal, environment) {
+    const headers = {'X-Monitor-Display':'1'}
     let delay = 1000
     while (!signal.aborted) {
       const attempt = new AbortController()
@@ -56,7 +56,7 @@ function display() {
         const conditional = path === '/snapshot' && etag
         const response = await fetch(document.body.dataset.base + path + '?environment=' +
           encodeURIComponent(environment), {headers:conditional ? {...headers, 'If-None-Match':etag} : headers,
-          signal:attempt.signal, credentials:'omit',
+          signal:attempt.signal, credentials:'same-origin',
           mode:'same-origin', redirect:'error', cache:'no-store'})
         signal.throwIfAborted()
         if (conditional && response.status === 304) return response
@@ -76,8 +76,7 @@ function display() {
       }
       try {
         await refresh()
-        // EventSource cannot attach a bearer header. Read the service's SSE
-        // frames serially so a late response cannot overwrite a newer one.
+        // Read frames serially so a late response cannot overwrite a newer one.
         const reader = (await read('/events')).body.pipeThrough(new TextDecoderStream()).getReader()
         let buffer = ''
         while (!signal.aborted) {
@@ -125,7 +124,7 @@ function display() {
     }
   }
 
-  form.onsubmit = event => {
+  form.onsubmit = async event => {
     event.preventDefault()
     const token = find('token').value.trim()
     find('token').value = ''
@@ -133,7 +132,17 @@ function display() {
     stop.hidden = false
     status.textContent = 'Connecting…'
     session = new AbortController()
-    connect(session.signal, token, find('environment').value)
+    const {signal} = session
+    try {
+      const response = await fetch('/popout/session', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({token}), credentials:'same-origin', mode:'same-origin', redirect:'error',
+        cache:'no-store', signal})
+      if (signal.aborted) return
+      if (!response.ok) return disconnect('Access revoked or invalid display token.')
+      connect(signal, find('environment').value)
+    } catch {
+      if (!signal.aborted) disconnect('Unable to connect. Check the local service.')
+    }
   }
   stop.onclick = () => disconnect('Disconnected')
   window.addEventListener('pagehide', stop.onclick)
@@ -141,7 +150,7 @@ function display() {
 
 export const popoutScript = '(' + display.toString().replaceAll('\r\n', '\n') + ')()'
 
-export function renderServicePopoutHtml({title = 'T3 Usage Monitor', apiBase = ''} = {}) {
+export function renderServicePopoutHtml({title = 'T3 Usage Monitor', apiBase = '/api/v1'} = {}) {
   if (!['', '/api/v1'].includes(apiBase)) throw new Error('Expected a local REST path')
   const label = title.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   return `<!doctype html>

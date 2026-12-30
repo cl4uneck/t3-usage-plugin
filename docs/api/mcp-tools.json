@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "list_providers",
-      "description": "Возможности видимых провайдеров",
+      "description": "List visible providers and their capabilities.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -42,7 +42,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -177,7 +177,7 @@
     },
     {
       "name": "list_available_accounts",
-      "description": "Список профилей. По умолчанию все состояния. Включение не гарантирует наличие квоты.",
+      "description": "List account profiles in all states by default. Enabled accounts may have no quota left.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -229,7 +229,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -382,7 +382,7 @@
     },
     {
       "name": "get_provider_limits",
-      "description": "Получить известные окна и давность измерений",
+      "description": "Get known quota windows and the age of each measurement.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -443,7 +443,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -653,7 +653,7 @@
                       "type": "null"
                     }
                   ],
-                  "description": "Доля остатка. null без проверенного знаменателя или прямого процента."
+                  "description": "Percentage remaining, or null if neither a verified limit nor a direct percentage is available."
                 },
                 "checkedAt": {
                   "anyOf": [
@@ -743,7 +743,7 @@
     },
     {
       "name": "get_reset_times",
-      "description": "Отличить ожидаемый сброс от проверенного события",
+      "description": "Compare expected reset times with confirmed resets.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -795,7 +795,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -969,7 +969,7 @@
     },
     {
       "name": "predict_quota_exhaustion",
-      "description": "Оценить момент исчерпания без запроса к модели",
+      "description": "Estimate when quota will run out without calling a model.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1021,7 +1021,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -1220,7 +1220,7 @@
     },
     {
       "name": "get_usage_summary",
-      "description": "История по драйверу и модели без разбивки по логинам",
+      "description": "Summarize usage by driver and model across accounts.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1278,7 +1278,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -1477,7 +1477,7 @@
     },
     {
       "name": "get_agent_usage",
-      "description": "Атрибуция токенов для разрешённого запуска",
+      "description": "Get token counts by agent for an authorized run.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1522,7 +1522,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -1691,7 +1691,7 @@
     },
     {
       "name": "recommend_provider",
-      "description": "Предложить одну подходящую группу без автоматического запуска",
+      "description": "Recommend one eligible provider group without starting a task.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1748,7 +1748,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -1879,7 +1879,7 @@
                   "blocked",
                   "unknown"
                 ],
-                "description": "Результат проверки политики и доступных измерений. Не гарантирует завершения задачи."
+                "description": "Decision based on policy and available measurements. It does not guarantee task completion."
               },
               "candidate": {
                 "anyOf": [
@@ -1998,7 +1998,7 @@
     },
     {
       "name": "check_delegation_budget",
-      "description": "Проверить запас выбранной группы без резерва или запуска",
+      "description": "Check the selected group's available quota without reserving it or starting a task.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2070,7 +2070,7 @@
               "environment": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
-                "description": "Псевдоним окружения для данного разрешения."
+                "description": "Environment alias for this grant."
               },
               "epoch": {
                 "type": "string",
@@ -2201,7 +2201,7 @@
                   "blocked",
                   "unknown"
                 ],
-                "description": "Результат проверки политики и доступных измерений. Не гарантирует завершения задачи."
+                "description": "Decision based on policy and available measurements. It does not guarantee task completion."
               },
               "candidate": {
                 "anyOf": [

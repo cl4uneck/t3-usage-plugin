@@ -2,7 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
-import {mkdtempSync, rmdirSync} from 'node:fs'
+import {mkdtempSync, rmdirSync, rmSync, readFileSync, statSync, writeFileSync, existsSync} from 'node:fs'
+import {execFile, spawnSync} from 'node:child_process'
+import {promisify} from 'node:util'
+import {createStateStore} from '../daemon/store.js'
+import * as fs from 'node:fs'
 import {Server} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -295,4 +299,227 @@ test('collector publishes a normalized reading and shutdown rolls back partial s
   await assert.rejects(broken.start(), /TLS/)
   assert.equal(broken.rest.address(), null)
   assert.equal(broken.obs.address(), null)
+})
+
+function tempState(t) {
+  const dir = mkdtempSync(join(tmpdir(), 't3-state-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  return dir
+}
+
+test('stale grants recover for concurrent CLI writers and cleanup reclaims only abandoned locks', async t => {
+  const stateDir = tempState(t)
+  const store = createStateStore({stateDir})
+  const child = spawnSync(process.execPath, ['-e', 'process.exit(0)'], {windowsHide:true})
+  assert.equal(child.status, 0)
+  const grantLock = join(stateDir, 'grants.lock')
+  writeFileSync(grantLock, String(child.pid))
+  const issue = () => promisify(execFile)(process.execPath, ['daemon/index.js', 'grants', '--issue', 'reader',
+    '--state-dir', stateDir, '--json'], {windowsHide:true, timeout:10_000})
+  await Promise.all([issue(), issue(), issue()])
+  const grants = store.listGrants()
+  assert.equal(grants.length, 3)
+  const stale = JSON.stringify({pid:child.pid, id:randomUUID()})
+  writeFileSync(grantLock, stale)
+  assert.equal(store.revokeGrant(grants[0].grantId), 1)
+  assert.equal(existsSync(grantLock), false)
+  const collectorLock = join(stateDir, 'collector.lock')
+  writeFileSync(collectorLock, JSON.stringify({pid:process.pid, id:randomUUID()}))
+  assert.throws(() => store.cleanup(), /Stop the companion/)
+  assert.ok(existsSync(collectorLock))
+  assert.equal(store.listGrants().length, 3)
+  for (const name of ['grants.lock', 'collector.lock', 'daemon.lock']) writeFileSync(join(stateDir, name), stale)
+  store.cleanup()
+  assert.deepEqual(fs.readdirSync(stateDir), [])
+})
+
+test('daemon locks state before listening, releases on rollback and protects the winner until stop', async t => {
+  const stateDir = tempState(t)
+  const lock = join(stateDir, 'daemon.lock')
+  const settings = {stateDir, enableRest:true}
+  const broken = createCompanionDaemon({...settings, enableLan:true})
+  await assert.rejects(broken.start(), /TLS/)
+  assert.equal(existsSync(lock), false)
+  const first = createCompanionDaemon(settings), second = createCompanionDaemon(settings)
+  try {
+    const [winner, loser] = await Promise.allSettled([first.start(), second.start()])
+    assert.equal(winner.status, 'fulfilled')
+    assert.match(loser.reason.message, /already using/)
+    assert.equal(second.rest.address(), null)
+    await second.stop()
+    assert.equal(JSON.parse(readFileSync(lock, 'utf8')).pid, process.pid)
+    assert.throws(() => createStateStore({stateDir}).cleanup(), /Stop the companion/)
+    await first.stop()
+    assert.equal(existsSync(lock), false)
+    await second.start()
+  } finally { await Promise.all([first.stop(), second.stop()]) }
+  assert.equal(existsSync(lock), false)
+})
+
+test('collector updates the IPC reader and transitions offline without refreshing measurements', async t => {
+  const dir = tempState(t)
+  const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\um-' + randomUUID() : join(dir, 'ipc.sock')
+  const store = createStateStore({stateDir:dir})
+  const grant = store.issueGrant({role:'reader', scopes:['quota:read'], allowedEnvironments:['local']})
+  let next = reading(1, 70)
+  const daemon = createCompanionDaemon({stateDir:dir, now, enableIpc:true, ipc:{socketPath},
+    enableCollector:true, collector:{sources:[{id:'bridge', collect:() => next}]}})
+  const reader = createIpcClient({socketPath, token:grant.token})
+  try {
+    await daemon.start()
+    await daemon.collector.triggerOnce()
+    assert.deepEqual((await reader.connect()).permissions.scopes, ['quota:read'])
+    const first = await reader.subscribe()
+    assert.equal(first.snapshot.sequence, 1)
+    assert.equal(first.snapshot.accounts[0].groups[0].windows[0].remaining, 70)
+    const changed = once(reader, 'changed')
+    next = reading(2, 10)
+    await daemon.collector.triggerOnce()
+    await changed
+    const second = await reader.read()
+    assert.equal(second.snapshot.sequence, daemon.getSnapshot().sequence)
+    next = null
+    await daemon.collector.triggerOnce()
+    assert.equal((await reader.read()).publisherStatus, 'disconnected')
+    assert.equal(daemon.getSnapshot().source, 'disconnected')
+    assert.equal((await reader.read()).lastSnapshotAt, second.lastSnapshotAt)
+    next = reading(2, 10)
+    await daemon.collector.triggerOnce()
+    assert.equal((await reader.read()).publisherStatus, 'connected')
+    store.revokeGrant(grant.grantId)
+    await assert.rejects(reader.read(), /unauthorized/)
+  } finally {
+    reader.close()
+    await daemon.stop()
+  }
+})
+
+test('persistent alert baseline and silent-source reminders survive restart without duplicates', async t => {
+  const stateDir = tempState(t)
+  let clock = now()
+  const settings = {stateDir, now:() => clock, alertConfig:{resetLeadMinutes:[]}}
+  const first = createCompanionDaemon(settings)
+  const snapshot = reading(1, 80)
+  snapshot.accounts = [snapshot.accounts[0]]
+  const group = snapshot.accounts[0].groups[0]
+  group.windows = [group.windows[0]]
+  group.windows[0].resetsAt = new Date(clock + 60).toISOString()
+  await first.start()
+  first.publishSnapshot(snapshot)
+  await first.stop()
+  const store = createStateStore({stateDir})
+  assert.equal(store.loadScheduledAlerts().length, 1)
+  const daemon = createCompanionDaemon(settings)
+  try {
+    await daemon.start()
+    snapshot.sequence = snapshot.snapshotVersion = 2
+    group.windows[0].remaining = 15
+    group.windows[0].checkedAt = new Date(clock).toISOString()
+    daemon.publishSnapshot(snapshot)
+    clock += 100
+    await new Promise(resolve => setTimeout(resolve, 130))
+    assert.deepEqual(daemon.getAlertState().log.map(row => row.eventType), ['warn', 'expected-reset'])
+    assert.deepEqual(store.loadScheduledAlerts(), [])
+    await daemon.stop()
+    await daemon.start()
+    daemon.publishSnapshot(snapshot)
+    assert.equal(daemon.getAlertState().log.length, 2)
+    assert.doesNotMatch(readFileSync(join(stateDir, 'alerts-state.json'), 'utf8'), /Private account|@/)
+  } finally { await daemon.stop() }
+})
+
+test('OS reminders survive stop and are cancelled when a login is removed', async t => {
+  const stateDir = tempState(t)
+  const calls = []
+  const daemon = createCompanionDaemon({stateDir, now, enableSystemNotify:true,
+    notifier:{platform:'win32', osSender(message, action) {
+      calls.push([action, message.accountKey])
+      return {delivered:true}
+    }}})
+  try {
+    await daemon.start()
+    const snapshot = reading(1, 80)
+    daemon.publishSnapshot(snapshot)
+    await daemon.stop()
+    assert.ok(calls.length && calls.every(([action]) => action === 'schedule'))
+    const count = calls.length
+    await daemon.start()
+    daemon.publishSnapshot({...snapshot, sequence:2, snapshotVersion:2, accounts:[]})
+    await daemon.stop()
+    assert.equal(calls.filter(([action]) => action === 'schedule').length, count)
+    assert.equal(calls.filter(([action]) => action === 'cancel').length, 2)
+    assert.deepEqual(createStateStore({stateDir}).loadScheduledAlerts(), [])
+  } finally { await daemon.stop() }
+})
+
+test('CLI status, journal, restricted file issuance, revocation and cleanup redact secrets', async t => {
+  const stateDir = tempState(t)
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, ['daemon/index.js', ...args, '--state-dir', stateDir, '--json'],
+      {encoding:'utf8', windowsHide:true, timeout:15_000})
+    assert.equal(result.status, 0, result.stderr)
+    return args.includes('--help') ? result.stdout : JSON.parse(result.stdout)
+  }
+  assert.match(run('--help'), /notify-test/)
+  assert.equal(run('status').running, false)
+  const daemon = createCompanionDaemon({stateDir, now, enableRest:true})
+  try {
+    await daemon.start()
+    daemon.publishSnapshot(reading(1, 80))
+    daemon.publishSnapshot(reading(2, 15))
+    assert.deepEqual(run('status'), {running:true, enabledModules:['rest'], alertJournalCount:1, activeGrants:0})
+    assert.equal(run('alerts', '--list')[0].eventType, 'warn')
+    assert.equal(run('alerts', '--clear').cleared, 1)
+    assert.equal(daemon.getAlertState().log.length, 0)
+  } finally { await daemon.stop() }
+  const out = join(stateDir, 'reader.token')
+  const grant = run('grants', '--issue', 'reader', '--env', 'local', '--scopes', 'quota:read,inventory:read', '--out', out)
+  const token = readFileSync(out, 'utf8').trim()
+  assert.equal(token.length, 43)
+  const listed = run('grants', '--list')
+  assert.deepEqual(listed, [grant])
+  assert.deepEqual(Object.keys(grant).sort(),
+    ['allowedEnvironments', 'createdAt', 'expiresAt', 'grantId', 'revoked', 'role', 'scopes'])
+  assert.equal(run('status').activeGrants, 1)
+  for (const path of [out, join(stateDir, 'grants.json')]) {
+    if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777, 0o600)
+  }
+  assert.ok(!readFileSync(join(stateDir, 'grants.json'), 'utf8').includes(token))
+  assert.equal(run('grants', '--revoke', grant.grantId).revoked, 1)
+  assert.equal(run('grants', '--list')[0].revoked, true)
+  const issued = run('grants', '--issue', 'mcp')
+  assert.equal(issued.token.length, 43)
+  assert.equal(run('grants', '--revoke-all').revoked, 1)
+  const unrelated = join(stateDir, 'unrelated.txt')
+  writeFileSync(unrelated, 'keep')
+  assert.deepEqual(run('cleanup'), {cleaned:true, revoked:0})
+  assert.ok(existsSync(unrelated))
+  assert.equal(existsSync(join(stateDir, 'grants.json')), false)
+  assert.deepEqual(run('alerts'), [])
+})
+
+test('failed state replacement preserves prior content and removes the private temporary file', t => {
+  const stateDir = tempState(t)
+  const store = createStateStore({stateDir})
+  store.saveScheduledAlerts([{at:10}])
+  const broken = createStateStore({stateDir, fsImpl:{...fs, renameSync() { throw new Error('write failed') }}})
+  assert.throws(() => broken.saveScheduledAlerts([{at:20}]), /write failed/)
+  assert.deepEqual(store.loadScheduledAlerts(), [{at:10}])
+  assert.deepEqual(fs.readdirSync(stateDir), ['scheduled-alerts.json'])
+  assert.throws(() => store.issueGrant({role:'publisher', allowedEnvironments:['local'], scopes:['quota:read']}))
+})
+
+test('opt-in kiosk receives only display measurements and revocation invalidates its token', async t => {
+  const token = randomUUID()
+  const daemon = createCompanionDaemon({enablePiKiosk:true, piKiosk:{token}, now})
+  t.after(daemon.stop)
+  const {piKiosk} = await daemon.start()
+  daemon.publishSnapshot(reading(1, 15))
+  const url = piKiosk + '/snapshot'
+  assert.equal((await request(url)).status, 401)
+  const result = await json(url, token)
+  assert.equal(result.providers.find(row => row.driver === 'antigravity').remainingPercent, 15)
+  assert.doesNotMatch(JSON.stringify(result), /Private account|@|Studio|"a1"/)
+  await daemon.revokeAllAccess()
+  assert.equal((await request(url, token)).status, 401)
 })

@@ -4,21 +4,41 @@ import {createConnection} from 'node:net'
 import {isAbsolute} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {pathToFileURL} from 'node:url'
+import {isDeepStrictEqual} from 'node:util'
 import {invokeMcpTool, listVisibleMcpTools, toContractResponse} from '../core/projection.js'
+import * as release from '../src/version.js'
 
-const {tools} = JSON.parse(readFileSync(new URL('../docs/api/mcp-tools.json', import.meta.url), 'utf8'))
-const {version: packageVersion} = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+function loadCatalog() {
+  try { return JSON.parse(readFileSync(new URL('../core/mcp-tools.json', import.meta.url), 'utf8')) }
+  catch (err) {
+    if (err.code !== 'ENOENT') throw err
+    return JSON.parse(readFileSync(new URL('../docs/api/mcp-tools.json', import.meta.url), 'utf8'))
+  }
+}
+const {tools} = loadCatalog()
 const catalog = new Map(tools.map(tool => [tool.name, tool]))
 const revisions = ['2024-11-05', '2025-03-26', '2025-11-25', '2026-07-28']
 const modernRevision = '2026-07-28'
 // MCP 2026-07-28 reserved _meta keys.
 const versionKey = 'io.modelcontextprotocol/protocolVersion'
 const serverInfoKey = 'io.modelcontextprotocol/serverInfo'
-const serverInfo = {name:'t3-usage-monitor', version:packageVersion}
+const serverInfo = {name:'t3-usage-monitor', version:release.VERSION ?? release.APP_VERSION}
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const error = (code, message, data) => ({error:{code, message, ...(data === undefined ? {} : {data})}})
 const forbidden = () => error(-32003, 'Forbidden')
 const failure = text => ({result:{isError:true, content:[{type:'text', text}]}})
+
+// Only a trusted host can attest both live grants. The standalone adapter has
+// no such authority and never opens a REST connection.
+export function canUseRestFallback(ipc, rest) {
+  const valid = grant => grant?.verified === true && !grant.revoked &&
+    (grant.expiresAt == null || new Date(grant.expiresAt).getTime() > Date.now()) &&
+    (typeof grant.epoch === 'string' ? /^[\w-]{1,64}$/.test(grant.epoch) :
+      Number.isSafeInteger(grant.epoch) && grant.epoch >= 0) &&
+    ['scopes', 'allowedEnvironments'].every(key => Array.isArray(grant.permissions?.[key]) &&
+      grant.permissions[key].length && grant.permissions[key].every(value => typeof value === 'string' && value))
+  return !!(valid(ipc) && valid(rest) && ipc.epoch === rest.epoch && isDeepStrictEqual(ipc.permissions, rest.permissions))
+}
 
 // A caller can abandon a shared read even if its source ignores AbortSignal.
 function cancellable(promise, signal) {
@@ -168,7 +188,7 @@ function decoder(receive, invalid) {
   }
 }
 
-export function createMcpServer({getSnapshot, getPermissions, onRevoked, protocolVersion = '2025-03-26',
+export function createMcpServer({getSnapshot, getPermissions, getCatalogPermissions, onRevoked, protocolVersion = '2025-03-26',
   input = process.stdin, output = process.stdout}) {
   const active = new Map()
   const {promise:closed, resolve:finish} = Promise.withResolvers()
@@ -252,7 +272,8 @@ export function createMcpServer({getSnapshot, getPermissions, onRevoked, protoco
     }
     if (method === 'ping') return {result:{}}
     if (method !== 'tools/list' && method !== 'tools/call') return error(-32601, 'Method not found')
-    const permissions = revoked ? null : getPermissions()
+    const permissions = revoked ? null : method === 'tools/list' && getCatalogPermissions ?
+      await cancellable(getCatalogPermissions({signal}), signal) : getPermissions()
     const visible = listVisibleMcpTools(permissions)
     if (method === 'tools/list') return {result:{tools:visible.map(name => catalog.get(name))}}
     const {name, arguments:args = {}} = params
@@ -268,7 +289,7 @@ export function createMcpServer({getSnapshot, getPermissions, onRevoked, protoco
     if (revoked) return forbidden()
     if (!snapshot) return failure('UNAVAILABLE Check the local publisher.')
     // Scopes and run bindings can change while IPC is in progress.
-    return toolResult(name, args, snapshot, getPermissions())
+    return toolResult(name, args, snapshot, getPermissions(snapshot))
   }
 
   async function dispatch(message, frame) {
@@ -342,12 +363,29 @@ function cliPermissions(env) {
     allowAgents:allowedOperations.includes('agents'), allowedRuns:list(env.T3_UM_ALLOWED_RUNS ?? '')}
 }
 
+function restrict(profile, grant) {
+  if (!object(grant)) return {scopes:[], allowedEnvironments:[], allowedOperations:[], allowedRuns:[]}
+  const intersection = (key, optional = false) => profile[key].filter(value =>
+    optional && !Object.hasOwn(grant, key) || Array.isArray(grant[key]) && grant[key].includes(value))
+  return {scopes:intersection('scopes'), allowedEnvironments:intersection('allowedEnvironments'),
+    allowedOperations:intersection('allowedOperations', true), allowedRuns:intersection('allowedRuns'),
+    allowedTools:listVisibleMcpTools(profile).filter(value => !Object.hasOwn(grant, 'allowedTools') ||
+      Array.isArray(grant.allowedTools) && grant.allowedTools.includes(value)),
+    allowAgents:profile.allowAgents && grant.allowAgents === true,
+    allowHistory:profile.allowHistory && grant.allowHistory === true}
+}
+
+// Keep permissions attached to the exact read, never to mutable global state
+// or a publisher-supplied JSON property.
+const effectiveGrant = Symbol('effectiveGrant')
+
 // Read-only side of the local IPC protocol. Never resolve a TCP endpoint or
 // put credentials in the command line, stdio responses or errors.
-async function readIpc(path, token, signal) {
+async function readIpc(path, token, signal, requested) {
   const socket = createConnection({path, signal})
   let buffer = Buffer.alloc(0)
   let authenticated = false
+  let permissions = requested
   try {
     socket.write(JSON.stringify({type:'auth', role:'reader', token}) + '\n')
     for await (const chunk of socket) {
@@ -356,7 +394,13 @@ async function readIpc(path, token, signal) {
       const end = buffer.indexOf(10)
       if (end < 0) continue
       const frame = JSON.parse(buffer.toString('utf8', 0, end))
-      if (authenticated || frame.error) return frame
+      if (!object(frame)) throw new Error('invalid_frame')
+      if (frame.error) return frame
+      if (Object.hasOwn(frame, 'permissions')) permissions = restrict(permissions, frame.permissions)
+      if (authenticated) {
+        if (object(frame.snapshot)) frame.snapshot[effectiveGrant] = permissions
+        return {...frame, permissions, [effectiveGrant]:permissions}
+      }
       authenticated = true
       buffer = Buffer.alloc(0)
       socket.write('{"type":"read"}\n')
@@ -371,9 +415,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const permissions = cliPermissions(process.env)
   const {T3_UM_IPC_PATH:path, T3_UM_READ_TOKEN:token} = process.env
   const local = path && (process.platform === 'win32' ? /^\\\\\.\\pipe\\[^\\/]+$/i.test(path) : isAbsolute(path))
-  const reader = createResilientSnapshotReader({fetchSnapshot:({signal}) => readIpc(path, token, signal)})
+  const read = ({signal}) => readIpc(path, token, signal, permissions)
+  const reader = createResilientSnapshotReader({fetchSnapshot:read})
   const server = createMcpServer({
-    getPermissions:() => permissions,
+    getPermissions:snapshot => snapshot?.[effectiveGrant] ?? permissions,
+    async getCatalogPermissions(options) {
+      if (!path || !token) return permissions
+      if (!local) throw new Error('disconnected')
+      const state = await read(options)
+      if (isRevoked(state)) reader.revoke()
+      if (state.error) throw new Error('disconnected')
+      return state.permissions
+    },
     onRevoked(handler) {
       reader.on('revoked', handler)
       return () => reader.off('revoked', handler)

@@ -1,10 +1,11 @@
 import React,{memo,useMemo,useEffect,useState,useCallback,useRef} from 'react'
 import {History} from './History.jsx'
+import {DEFAULT_RETENTION_DAYS,normalizeRetentionDays} from './historyStore.js'
 import {track,removeProfileSnapshot} from './tracking.js'
 import {canonicalDriver} from './model.js'
 import {normalizeLang} from './i18n.js'
 import {checkForUpdates,shouldCheckUpdates,isUpdateDismissed,compareVersions,compareT3Versions} from './updates.js'
-import {getStored,setStored,useStored,hasStorage} from './storage.js'
+import {getStored,setStored,useStored,hasStorage,normalizeAlerts,normalizeCompanion} from './storage.js'
 
 const empty=[]
 const installBase='https://raw.githubusercontent.com/cl4uneck/t3-usage-plugin/main/'
@@ -26,8 +27,9 @@ export const DEFAULT_PREFS={
   dismissedT3Update:null,
   showUsed:false,
   hiddenAccounts:[],hiddenGroups:[],favoriteAccounts:[],
-  colorThresholds:{warn:25,danger:10},historyRetentionDays:90,gridPreset:'default',
-  widgetLayout:null,enableSecondaryWindow:false
+  colorThresholds:{warn:25,danger:10},historyRetentionDays:DEFAULT_RETENTION_DAYS,gridPreset:'default',
+  widgetLayout:null,enableSecondaryWindow:false,
+  alerts:normalizeAlerts(),companion:normalizeCompanion()
 }
 
 const clamp=(v,lo,hi,def)=>typeof v==='number'&&Number.isFinite(v)?Math.min(hi,Math.max(lo,v)):def
@@ -52,9 +54,10 @@ export function normalizePrefs(raw) {
     dismissedT3Update:typeof r.dismissedT3Update==='string'&&r.dismissedT3Update?r.dismissedT3Update:null,
     showUsed:typeof r.showUsed==='boolean'?r.showUsed:false,
     hiddenAccounts:strings(r.hiddenAccounts),hiddenGroups:strings(r.hiddenGroups),favoriteAccounts:strings(r.favoriteAccounts),
-    colorThresholds,historyRetentionDays:Math.round(clamp(r.historyRetentionDays,7,365,90)),
+    colorThresholds,historyRetentionDays:normalizeRetentionDays(r.historyRetentionDays),
     gridPreset:['default','compact','all-accounts','spending'].includes(r.gridPreset)?r.gridPreset:'default',
-    widgetLayout,enableSecondaryWindow:r.enableSecondaryWindow===true
+    widgetLayout,enableSecondaryWindow:r.enableSecondaryWindow===true,
+    alerts:normalizeAlerts(r.alerts),companion:normalizeCompanion(r.companion)
   }
 }
 
@@ -264,7 +267,8 @@ export function isT3VersionMismatch(builtForT3Version,runningT3Version) {
 }
 
 const HOUR=3600000
-const CALENDAR_DAYS={day:1,week:7,month:30,'7d':7,'30d':30,'90d':90}
+// All combines the latest year of live daily readings with the older local archive.
+const CALENDAR_DAYS={day:1,week:7,month:30,'7d':7,'30d':30,'90d':90,'365d':365,all:365}
 
 // Requests must be a pure function of the range and the current hour or day. Sliding sub-hour
 // instants make T3 return brand-new buckets on every call, which the journal would then add up.

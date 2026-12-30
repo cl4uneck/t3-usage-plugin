@@ -3,7 +3,17 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {PassThrough} from 'node:stream'
 import {setImmediate as flush} from 'node:timers/promises'
-import {createMcpServer, createResilientSnapshotReader} from '../daemon/mcp.js'
+import {createMcpServer, createResilientSnapshotReader, canUseRestFallback} from '../daemon/mcp.js'
+import {createRestServer} from '../daemon/rest.js'
+import {createIpcServer} from '../daemon/ipc.js'
+import {spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
+import {mkdtemp, rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join, resolve} from 'node:path'
+import {randomUUID} from 'node:crypto'
+import {createServer} from 'node:net'
+import {once} from 'node:events'
 import {buildContractFixture, invokeMcpTool, listVisibleMcpTools, toContractResponse} from '../core/projection.js'
 
 const contract = file => JSON.parse(readFileSync(new URL('../docs/api/' + file + '.json', import.meta.url)))
@@ -392,3 +402,134 @@ test('rejected snapshot on 2026-07-28 tools/call keeps modern formatting', async
   assert.deepEqual(result._meta['io.modelcontextprotocol/serverInfo'], serverInfo)
   assert.doesNotMatch(JSON.stringify(result), /private diagnostic/)
 })
+
+test('REST fallback requires two verified live grants with identical rights and epoch', () => {
+  const grant = {verified:true, permissions:full, epoch:'g1'}
+  assert.equal(canUseRestFallback(), false)
+  assert.equal(canUseRestFallback(grant, structuredClone(grant)), true)
+  for (const change of [{verified:false}, {epoch:undefined}, {epoch:'g2'}, {revoked:true}, {expiresAt:0},
+    {permissions:minimal}, {permissions:{...full, allowedRuns:[]}}, {permissions:{...full, allowedEnvironments:['other']}}])
+    assert.equal(canUseRestFallback(grant, {...grant, ...change}), false)
+})
+
+test('all pages of REST and MCP agree on one generation despite the MCP size limit', async t => {
+  const state = buildContractFixture()
+  const group = state.accounts[0].groups[0]
+  group.windows = Array.from({length:100}, (_, i) => ({...group.windows[0], window:'w'.repeat(60) + i}))
+  group.requiredWindows = group.windows.map(win => win.window)
+  const rest = createRestServer({getSnapshot:() => state})
+  t.after(() => rest.close())
+  const {url} = await rest.start()
+  const token = rest.issueToken({id:'agent', permissions:full})
+  const client = session(t, {getPermissions:() => full, getSnapshot:() => state})
+  const routes = [
+    ['quotas', core[0], 102], ['resets', core[1], 102], ['forecast', 'predict_quota_exhaustion', 102],
+    ['providers', 'list_providers', 2], ['accounts', 'list_available_accounts', 2],
+    ['usage', 'get_usage_summary', 2, {range:'24h'}], ['agents', 'get_agent_usage', 2, {run:'run1'}],
+  ]
+  for (const [route, name, expectedCount, filters] of routes) {
+    const read = async transport => {
+      const args = {environment:'local', ...filters, limit:expectedCount === 2 ? 1 : transport === 'rest' ? 35 : 100}
+      const rows = []
+      let pages = 0
+      do {
+        const response = transport === 'rest' ?
+          await (await fetch(url + '/' + route + '?' + new URLSearchParams(args), {headers:{Authorization:'Bearer ' + token}})).json() :
+          (await client.ask(call(1, name, args))).result.structuredContent
+        assert.deepEqual([response.meta.epoch, response.meta.sequence], [state.epoch, state.sequence])
+        rows.push(...response.data)
+        args.cursor = response.meta.nextCursor
+        assert.ok(++pages <= expectedCount)
+      } while (args.cursor)
+      assert.ok(pages >= 2)
+      return rows
+    }
+    const all = await read('rest')
+    assert.equal(all.length, expectedCount)
+    assert.equal(new Set(all.map(row => JSON.stringify(row))).size, expectedCount)
+    assert.deepEqual(await read('mcp'), all)
+  }
+})
+
+test('standalone stdio discovery and direct calls obey live IPC grants despite broader environment variables',
+  {timeout:8000}, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-'))
+    const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\monitor-' + randomUUID() : join(dir, 'm.sock')
+    const token = randomUUID()
+    const grants = new Map([[token, {...minimal, allowedOperations:['quotas']}]])
+    const ipc = createIpcServer({socketPath, readerGrants:grants})
+    await ipc.start()
+    const state = buildContractFixture()
+    ipc.setAuthoritativeSnapshot({...state, expiresAt:new Date(Date.now() + 60_000).toISOString()})
+    const child = spawn(process.execPath, [resolve('daemon/mcp.js')], {windowsHide:true,
+      env:{T3_UM_READ_TOKEN:token, T3_UM_IPC_PATH:socketPath, T3_UM_SCOPES:'quotas,resets,providers,agents,forecast',
+        T3_UM_ALLOW_HISTORY:'1', T3_UM_ALLOWED_RUNS:'run1', T3_UM_ENVIRONMENTS:'local,remote'}})
+    t.after(async () => {
+      child.kill()
+      await ipc.close()
+      await rm(dir, {recursive:true, force:true})
+    })
+    const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]()
+    async function ask(frame) {
+      child.stdin.write(encode(frame, false))
+      const {value} = await lines.next()
+      assert.ok(!value.includes(token))
+      const message = JSON.parse(value)
+      assert.equal(message.id, frame.id)
+      return message
+    }
+    assert.deepEqual((await ask(rpc('tools/list', {}, 1))).result.tools.map(t => t.name), [core[0]])
+    assert.equal((await ask(call(2, core[1]))).error.code, -32003)
+    assert.equal((await ask(call(3, 'list_providers'))).error.code, -32003)
+    assert.equal((await ask(call(4, core[0], {environment:'remote'}))).error.code, -32003)
+    assert.equal((await ask(call(5, core[0], {environment:'local'}))).result.structuredContent.meta.sequence, 42)
+    grants.set(token, {...minimal, allowedTools:[core[1]]})
+    assert.deepEqual((await ask(rpc('tools/list', {}, 6))).result.tools.map(t => t.name), [core[1]])
+    assert.equal((await ask(call(7, core[0]))).error.code, -32003)
+    child.stdin.end()
+    assert.equal((await lines.next()).done, true)
+  })
+
+test('standalone MCP accepts legacy IPC and independently enforces hello and sync restrictions',
+  {timeout:8000}, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-compat-'))
+    const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\monitor-' + randomUUID() : join(dir, 'm.sock')
+    const snapshot = {...buildContractFixture(), expiresAt:new Date(Date.now() + 60_000).toISOString()}
+    let hello, sync
+    const ipc = createServer(socket => {
+      const input = createInterface({input:socket})
+      input.on('line', line => {
+        const message = JSON.parse(line)
+        const state = message.type === 'auth' ? {epoch:'e1', permissions:hello} :
+          {epoch:'e1', publisherStatus:'connected', snapshot, permissions:sync}
+        socket.write(JSON.stringify(state) + '\n')
+      })
+    })
+    ipc.listen(socketPath)
+    await once(ipc, 'listening')
+    const child = spawn(process.execPath, [resolve('daemon/mcp.js')], {windowsHide:true,
+      env:{T3_UM_READ_TOKEN:randomUUID(), T3_UM_IPC_PATH:socketPath, T3_UM_SCOPES:'quotas,resets'}})
+    t.after(async () => {
+      child.kill()
+      await new Promise(resolve => ipc.close(resolve))
+      await rm(dir, {recursive:true, force:true})
+    })
+    const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]()
+    async function ask(frame) {
+      child.stdin.write(encode(frame, false))
+      return JSON.parse((await lines.next()).value)
+    }
+    const list = async () => (await ask(rpc('tools/list', {}, 1))).result.tools.map(tool => tool.name)
+    assert.deepEqual(await list(), core.slice(0, 2))
+    assert.equal((await ask(call(2))).result.structuredContent.meta.sequence, 42)
+    hello = {...minimal, allowedOperations:['resets']}
+    assert.deepEqual(await list(), [core[1]])
+    assert.equal((await ask(call(3))).error.code, -32003)
+    sync = {...minimal, allowedOperations:['quotas']}
+    assert.deepEqual(await list(), [])
+    assert.equal((await ask(call(4, core[1]))).error.code, -32003)
+    hello = undefined
+    assert.deepEqual(await list(), [core[0]])
+    assert.equal((await ask(call(5, core[1]))).error.code, -32003)
+    child.stdin.end()
+  })

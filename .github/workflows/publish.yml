@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Verify module, frontend archives, demo and screenshots before publishing
+      - name: Verify module, companion and frontend ZIPs, demo and screenshots against SHA256SUMS before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

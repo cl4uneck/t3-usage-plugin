@@ -198,14 +198,15 @@ function extractZip(zip, dist) {
   else execFileSync('unzip', ['-q', zip, '-d', dist])
 }
 
-async function prebuilt(version, stage) {
+async function latestRelease() {
   const releases = await (await get('https://api.github.com/repos/' + repo + '/releases')).json()
-  const release = releases.find(item => !item.draft && /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(item.tag_name) &&
+  return releases.find(item => !item.draft && /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(item.tag_name) &&
     (!item.prerelease || item.tag_name.startsWith('v0.')))
-  if (!release) return false
-  const name = 't3-usage-monitor-frontend-' + release.tag_name + '-t3-' + version + '.zip'
+}
+
+async function downloadArchive(release, name, stage, target) {
   const asset = file => release.assets.find(item => item.name === file)
-  if (!asset(name)) return false
+  if (!asset(name)) throw new Error('Missing release asset: ' + name)
   if (!asset('SHA256SUMS')) throw new Error('Missing SHA256SUMS for ' + name)
   const base = 'https://github.com/' + repo + '/releases/download/' + release.tag_name + '/'
   const sums = await (await get(base + 'SHA256SUMS')).text()
@@ -223,8 +224,27 @@ async function prebuilt(version, stage) {
     }
   }, createWriteStream(zip, {flags: 'wx'}))
   if (hash.digest('hex') !== rows[0].slice(0, 64)) throw new Error('SHA-256 mismatch for ' + name)
-  extractZip(zip, join(stage, 'dist'))
+  extractZip(zip, join(stage, target))
+}
+
+function managedCompanion(dir) {
+  const folder = join(dir, 'companion')
+  const stat = lstatSync(folder, {throwIfNoEntry:false})
+  if (!stat) return false
+  const regular = name => lstatSync(join(folder, name), {throwIfNoEntry:false})?.isFile()
+  if (!stat.isDirectory() || !regular(marker) || readFileSync(join(folder, marker), 'utf8') !== 'T3 Usage Monitor Companion\n' ||
+      !lstatSync(join(folder, 'daemon'), {throwIfNoEntry:false})?.isDirectory() || !regular('daemon/index.js')) {
+    throw new Error('Refusing to change an unmanaged companion folder: ' + folder)
+  }
   return true
+}
+
+function uninstallCompanion(dir) {
+  if (!managedCompanion(dir)) return console.log('Companion is not installed.')
+  const folder = join(dir, 'companion')
+  execFileSync(process.execPath, ['daemon/index.js', 'cleanup'], {cwd:folder, stdio:'inherit'})
+  rmSync(folder, {recursive:true, maxRetries:3})
+  console.log('Companion removed.')
 }
 
 function vitePlus(source) {
@@ -306,10 +326,13 @@ function sourceBuild(dir, version, stage) {
   renameSync(join(web, 'dist'), join(stage, 'dist'))
 }
 
-function activate(dir, stage) {
+function activate(dir, stage, withCompanion) {
   const next = join(stage, 'dist')
   const dist = join(dir, 'dist')
   const backup = join(stage, 'previous')
+  const companion = join(dir, 'companion')
+  const previousCompanion = join(stage, 'previous-companion')
+  const replaceCompanion = withCompanion && managedCompanion(dir)
   if (!lstatSync(join(next, 'index.html')).isFile()) throw new Error('Missing frontend index.html')
   writeFileSync(join(next, marker), 'T3 Usage Monitor\n', {flag: 'wx'})
   const stat = lstatSync(dist, {throwIfNoEntry: false})
@@ -321,12 +344,20 @@ function activate(dir, stage) {
     }
     renameSync(dist, backup)
   }
-  try { renameSync(next, dist) }
+  try {
+    if (replaceCompanion) renameSync(companion, previousCompanion)
+    renameSync(next, dist)
+    if (withCompanion) renameSync(join(stage, 'companion'), companion)
+  }
   catch (error) {
+    if (existsSync(previousCompanion)) renameSync(previousCompanion, companion)
+    if (!existsSync(next)) renameSync(dist, next)
     if (existsSync(backup)) renameSync(backup, dist)
     throw error
   }
   if (existsSync(backup)) rmSync(backup, {recursive: true})
+  if (replaceCompanion) rmSync(previousCompanion, {recursive:true})
+  if (withCompanion) console.log('Optional companion installed (stopped): ' + companion)
   const commands = windows ? [['clip.exe']] : process.platform === 'darwin' ? [['pbcopy']] :
     [['wl-copy'], ['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']]
   const copied = commands.some(([cmd, ...args]) => spawnSync(cmd, args, {
@@ -341,10 +372,16 @@ function activate(dir, stage) {
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     dir: {type: 'string'}, version: {type: 'string'}, 't3-version': {type: 'string'},
+    'with-companion': {type:'boolean'}, 'uninstall-companion': {type:'boolean'},
     'source-build': {type: 'boolean'}, help: {type: 'boolean', short: 'h'}
   }})
-  if (values.help) return console.log('node install.mjs [--version 0.1.18] [--dir PATH] [--source-build]')
+  if (values.help) return console.log('node install.mjs [--version 0.1.18] [--dir PATH] [--source-build] [--with-companion | --uninstall-companion]')
   const dir = resolve(values.dir || process.env.T3_USAGE_MONITOR_DIR || join(home, 't3code-usage-monitor'))
+  const withCompanion = values['with-companion']
+  if (withCompanion && values['uninstall-companion']) throw new Error('Choose one companion action.')
+  if ((withCompanion || values['uninstall-companion']) && Number(process.versions.node.split('.')[0]) < 22)
+    throw new Error('The companion requires Node.js 22 or later.')
+  if (values['uninstall-companion']) return uninstallCompanion(dir)
   const version = (values.version || values['t3-version'] || positionals[0] ||
     process.env.T3_CODE_VERSION || detectVersion() || '').replace(/^v/, '')
   if (positionals.length > 1 || !validVersion.test(version)) {
@@ -354,13 +391,29 @@ async function main() {
   mkdirSync(dir, {recursive: true})
   const stage = mkdtempSync(join(dir, '.install-'))
   try {
-    if (values['source-build'] || !await prebuilt(version, stage)) {
+    const release = !values['source-build'] || withCompanion ? await latestRelease() : null
+    if (withCompanion) {
+      if (!release) throw new Error('No compatible companion release.')
+      const name = 't3-usage-monitor-companion-' + release.tag_name + '.zip'
+      await downloadArchive(release, name, stage, 'companion')
+      const folder = join(stage, 'companion')
+      const pkg = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'))
+      if (pkg.name !== 't3-usage-monitor-companion' || 'v' + pkg.version !== release.tag_name ||
+          !lstatSync(join(folder, 'daemon/index.js')).isFile() || !lstatSync(join(folder, 'daemon/mcp.js')).isFile())
+        throw new Error('Invalid companion package.')
+      writeFileSync(join(folder, marker), 'T3 Usage Monitor Companion\n', {flag:'wx'})
+    }
+    const frontend = release && 't3-usage-monitor-frontend-' + release.tag_name + '-t3-' + version + '.zip'
+    if (!values['source-build'] && release?.assets.some(asset => asset.name === frontend)) {
+      await downloadArchive(release, frontend, stage, 'dist')
+    } else {
       console.log('Building the frontend from T3 Code source.')
       sourceBuild(dir, version, stage)
     }
-    activate(dir, stage)
+    activate(dir, stage, withCompanion)
   } finally {
-    if (existsSync(join(stage, 'previous'))) console.error('Previous frontend preserved in ' + stage)
+    if (existsSync(join(stage, 'previous')) || existsSync(join(stage, 'previous-companion')))
+      console.error('Previous installation preserved in ' + stage)
     else rmSync(stage, {recursive: true, force: true, maxRetries: 3})
   }
 }

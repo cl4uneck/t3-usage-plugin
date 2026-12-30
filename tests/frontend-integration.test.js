@@ -5,6 +5,7 @@ import {buildSync} from 'esbuild'
 import {chromium} from 'playwright-core'
 import {mountHost,checkBurst} from './host.mjs'
 import {TABS} from '../src/grid.js'
+import {createHistoryStore,decodeHistoryStore,mergeHistoryBuckets} from '../src/historyStore.js'
 
 let browser
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true})})
@@ -21,7 +22,10 @@ async function fixture(t) {
 const button=(page,name)=>page.getByRole('button',{name,exact:true})
 const tab=(page,id)=>page.locator('[data-tab="'+id+'"]').click()
 const state=page=>page.evaluate(()=>window.metrics())
-const history=page=>page.evaluate(()=>readStored('history-v1-test'))
+const history=async page=>{
+  const raw=await page.evaluate(()=>readStored('history-v1-test'))
+  return raw===null?null:decodeHistoryStore(raw)
+}
 
 // Exercise the source against a clipped chat column without rebuilding the release bundle.
 const chatFixture=buildSync({stdin:{resolveDir:process.cwd(),loader:'jsx',contents:`
@@ -256,6 +260,37 @@ test('secondary window shares one live history subscription and one clock',async
   await page.evaluate(()=>teardown())
 })
 
+test('Forever persists, migrates the legacy journal and exposes yearly and all-time charts',async t=>{
+  const page=await fixture(t)
+  const now=Date.now()
+  const legacy=mergeHistoryBuckets(createHistoryStore({environmentId:'test'}),[
+    {day:new Date(now-86400000).toISOString().slice(0,10),provider:'codex',output:42}
+  ],{observedAt:now})
+  await mountHost(page,{initialStore:{'history-v1-test':legacy}})
+  await page.evaluate(()=>writeStored('prefs-v2',{...readStored('prefs-v2'),lang:'en'}))
+  await page.locator('.tm-pill').click()
+  await button(page,'Settings').click()
+  await page.getByLabel('History retention').selectOption('forever')
+  assert.equal(await page.evaluate(()=>readStored('prefs-v2').historyRetentionDays),null)
+  assert.match(await page.locator('.tm-history-storage').innerText(),/Compact storage [\d.]+ KB .*48 hours.*90 days.*year/)
+  await button(page,'Close').click()
+  await tab(page,'history')
+  await page.waitForFunction(()=>readStored('history-v1-test')?.v===2&&readStored('history-v1-test').r===null)
+  assert.deepEqual((await history(page)).entries,legacy.entries)
+  for(const name of ['1y','All']) {
+    await button(page,name).click()
+    assert.equal(await button(page,name).getAttribute('aria-pressed'),'true')
+    assert.equal(await page.locator('.tm-bars > div').count(),1)
+    if(name==='1y') {
+      assert.match(await page.locator('.tm-chart').innerText(),/monthly/)
+      assert.match(await page.locator('.tm-xaxis').innerText(),/\d{2}\.\d{4}/)
+    }
+  }
+  await button(page,'Settings').click()
+  assert.equal(await page.getByLabel('History retention').inputValue(),'forever')
+  await page.evaluate(()=>teardown())
+})
+
 test('live history persists scoped readings, validates backups and rolls back failed writes',async t=>{
   const page=await fixture(t)
   await mountHost(page)
@@ -271,7 +306,7 @@ test('live history persists scoped readings, validates backups and rolls back fa
   await page.getByLabel('History retention').selectOption('30d')
   await button(page,'Close').click()
   await tab(page,'history')
-  await page.waitForFunction(()=>readStored('history-v1-test')?.entries.length===1)
+  await page.waitForFunction(()=>readStored('history-v1-test')?.rows.length===1)
   const initial=await history(page)
   assert.equal(initial.retentionDays,30)
   assert.equal(initial.entries[0].output,42)
@@ -284,7 +319,7 @@ test('live history persists scoped readings, validates backups and rolls back fa
   assert.deepEqual(await history(page),initial)
   const backup={...initial,exportedAt:Date.now(),entries:[{...initial.entries[0],model:'stored'}]}
   await restore(backup)
-  await page.waitForFunction(()=>readStored('history-v1-test').entries.length===2)
+  await page.waitForFunction(()=>readStored('history-v1-test').rows.length===2)
   const committed=await history(page)
   await page.evaluate(()=>{Storage.prototype.setItem=()=>{throw new DOMException('Full','QuotaExceededError')}})
   await restore({...backup,entries:[{...backup.entries[0],model:'rollback'}]})

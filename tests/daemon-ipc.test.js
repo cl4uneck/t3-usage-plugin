@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {createConnection} from 'node:net'
 import {randomUUID} from 'node:crypto'
-import {mkdtempSync, rmdirSync, statSync} from 'node:fs'
+import {mkdtempSync, rmdirSync, statSync, writeFileSync, rmSync} from 'node:fs'
+import {spawnSync} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createIpcServer, createIpcClient} from '../daemon/ipc.js'
 import {createNotifier} from '../daemon/notify.js'
-import {createCollector} from '../daemon/collector.js'
+import {createCollector, createJsonFileSource} from '../daemon/collector.js'
+import {buildContractFixture} from '../core/projection.js'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 const sample = {snapshotVersion: 1, sources: [{id: 'a', remaining: 0, label: '測定'}]}
@@ -161,7 +163,7 @@ test('notifications require consent and a denial blocks queued and future attemp
     return {delivered: false, reason: 'denied'}
   }})
   const message = {title: 'Usage', body: 'Low'}
-  assert.deepEqual(await notifier.send(message), {delivered: false, reason: 'disabled'})
+  assert.deepEqual(await notifier.send(message), {delivered: false, reason: 'disabled', deliveryMode:'none'})
   assert.equal(calls, 0)
   notifier.setEnabled(true)
   const results = await Promise.all([notifier.send(message), notifier.send(message)])
@@ -177,8 +179,8 @@ test('scheduled notifications cancel by account and on disable', async () => {
   const old = notifier.schedule({accountKey: 'old', body: 'cancel'}, 50)
   const current = notifier.schedule({accountKey: 'new', title: 'Usage', body: 'Ready'}, 5)
   notifier.cancelScheduled('old')
-  assert.deepEqual(await old, {delivered: false, reason: 'cancelled'})
-  assert.deepEqual(await current, {delivered: true})
+  assert.deepEqual(await old, {delivered: false, reason: 'cancelled', deliveryMode:'none'})
+  assert.deepEqual(await current, {delivered: true, reason:null, deliveryMode:'in-process'})
   assert.equal(notifier.permissionState, 'granted')
   const later = notifier.schedule({accountKey: 'new', body: 'cancel'}, 50)
   notifier.setEnabled(false)
@@ -188,7 +190,7 @@ test('scheduled notifications cancel by account and on disable', async () => {
 
 test('OS failures return loggable results without leaking exception details', async () => {
   const notifier = createNotifier({enabled: true, sender: async () => { throw new Error('private') }})
-  assert.deepEqual(await notifier.send({}), {delivered: false, reason: 'delivery_failed'})
+  assert.deepEqual(await notifier.send({}), {delivered: false, reason: 'delivery_failed', deliveryMode:'none'})
   let calls = 0
   const denied = createNotifier({enabled: true, permissionState: 'denied', sender() { calls++ }})
   assert.equal((await denied.send({})).reason, 'denied')
@@ -268,4 +270,126 @@ test('collector isolates errors, preserves timestamps and never invents a missin
   assert.deepEqual(next.sources[1].reading, {remaining: 40})
   assert.equal(next.sources[2].lastSuccessAt, null)
   assert.deepEqual(errors, ['c', 'a', 'c'])
+})
+
+test('reader grants bind hello and reads, enforce environment and fail closed on revocation', async t => {
+  const profile = {allowedEnvironments:['local'], scopes:['quota:read']}
+  const token = randomUUID()
+  const grants = new Map([[token, profile]])
+  const {server, socketPath, connect} = await fixture(t, {readerGrants:grants})
+  await assert.rejects(connect(), /unauthorized/)
+  const reader = createIpcClient({socketPath, token})
+  t.after(reader.close)
+  assert.deepEqual((await reader.connect()).permissions, profile)
+  const snapshot = buildContractFixture()
+  snapshot.accounts[0].email = 'excluded'
+  server.setAuthoritativeSnapshot(snapshot, {epoch:'e1', sequence:42, source:'collector'})
+  const sync = await reader.read()
+  assert.deepEqual(sync.permissions, profile)
+  assert.equal(sync.publisherStatus, 'connected')
+  assert.equal(sync.snapshot.snapshotVersion, 42)
+  assert.doesNotMatch(JSON.stringify(sync.snapshot), /excluded|Studio|usage|agents|policy/)
+  grants.set(token, {...profile, allowedEnvironments:['other']})
+  assert.equal((await reader.read()).snapshot, null)
+  grants.delete(token)
+  await assert.rejects(reader.read(), /unauthorized/)
+})
+
+test('malformed normalized snapshots cannot replace a valid version', async t => {
+  const {connect, server} = await fixture(t, {requireNormalized:true})
+  const publisher = await connect('publisher')
+  const snapshot = {...buildContractFixture(), snapshotVersion:42}
+  await publisher.publish(snapshot)
+  for (const changes of [{environment:'bad id'}, {accounts:[null]}, {accounts:[{...snapshot.accounts[0],
+    groups:[{group:'x', windows:[{window:'bad'}]}]}]}, {sequence:-1}, {epoch:{}}, {quotas:'wrong'}]) {
+    await assert.rejects(publisher.publish({...snapshot, sequence:43, snapshotVersion:43, ...changes}), /invalid_snapshot/)
+  }
+  assert.equal(server.getState().snapshot.sequence, 42)
+  assert.equal(server.getState().snapshot.now, undefined)
+})
+
+test('WinRT toasts escape XML and cancel deterministic schedules without sharing daemon secrets', async t => {
+  const calls = []
+  const original = process.env.T3_UM_TEST_SECRET
+  process.env.T3_UM_TEST_SECRET = 'sentinel'
+  t.after(() => {
+    if (original === undefined) delete process.env.T3_UM_TEST_SECRET
+    else process.env.T3_UM_TEST_SECRET = original
+  })
+  const notifier = createNotifier({enabled:true, platform:'win32', now:() => 1000, execFileImpl(file, args, options, callback) {
+    assert.equal(file, 'powershell.exe')
+    calls.push({script:args.at(-1), env:{...options.env}})
+    callback(null, '', '')
+  }})
+  const message = {accountKey:'account', eventKey:'event', title:'<x>&"\'', body:'</text><image />'}
+  assert.equal((await notifier.send(message)).deliveryMode, 'in-process')
+  assert.equal((await notifier.schedule(message, 60_000.75)).deliveryMode, 'os-scheduled')
+  await notifier.schedule(message, 60_000)
+  await notifier.cancelOsScheduled('account')
+  await notifier.cleanupAll()
+  const [show, first, second, cancel, cleanup] = calls
+  assert.match(show.script, /ToastNotificationManager/)
+  assert.match(show.env.T3_NOTICE_XML, /&lt;x&gt;&amp;&quot;&apos;/)
+  assert.doesNotMatch(show.env.T3_NOTICE_XML, /<image/)
+  assert.match(first.script, /ScheduledToastNotification/)
+  assert.equal(first.env.T3_NOTICE_AT, '61001')
+  assert.match(cancel.script, /RemoveFromSchedule/)
+  assert.equal(first.env.T3_NOTICE_TAG, second.env.T3_NOTICE_TAG)
+  assert.equal(first.env.T3_NOTICE_GROUP, cancel.env.T3_NOTICE_GROUP)
+  assert.equal(cancel.env.T3_NOTICE_ACTION, 'cancel')
+  assert.equal(cleanup.env.T3_NOTICE_ACTION, 'cleanup')
+  assert.ok(calls.every(call => !Object.keys(call.env).some(key => /^T3_UM_/i.test(key))))
+})
+
+test('unavailable WinRT uses local timers and balloon fallback, never claims post-exit delivery', async () => {
+  const calls = []
+  const notifier = createNotifier({enabled:true, platform:'win32', execFileImpl(file, args, options, callback) {
+    calls.push(args.at(-1))
+    callback(args.at(-1).includes('ShowBalloonTip') ? null : new Error('unavailable'), '', '')
+  }})
+  assert.equal((await notifier.schedule({title:'Usage', body:'Ready'}, 10)).deliveryMode, 'fallback-balloon')
+  assert.equal(calls.length, 3)
+  assert.deepEqual(await notifier.testNotification(),
+    {delivered:true, reason:null, deliveryMode:'fallback-balloon', permissionState:'granted'})
+})
+
+test('collector owns the lock across processes and releases it on stop', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-lease-'))
+  const lockPath = join(dir, 'collector.lock')
+  const owner = createCollector({lockPath})
+  t.after(async () => { await owner.stop(); rmSync(dir, {recursive:true, force:true}) })
+  const other = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import {createCollector} from './daemon/collector.js'; await createCollector({lockPath:process.argv[1]}).triggerOnce()",
+    lockPath], {encoding:'utf8', windowsHide:true, timeout:5000})
+  owner.start()
+  const rejected = other()
+  assert.notEqual(rejected.status, 0)
+  assert.match(rejected.stderr, /Collector already active/)
+  await owner.stop()
+  assert.equal(other().status, 0)
+  const crashed = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "import {createCollector} from './daemon/collector.js'; createCollector({lockPath:process.argv[1]}).start(); process.exit(0)",
+    lockPath], {encoding:'utf8', windowsHide:true, timeout:5000})
+  assert.equal(crashed.status, 0)
+  assert.equal(other().status, 0)
+})
+
+test('local bridge rejects missing, future or stale checks and reports consecutive failures', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-source-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const filePath = join(dir, 'source.json')
+  const reading = buildContractFixture()
+  const source = createJsonFileSource({filePath, now:() => reading.now, maxAgeMs:10_000})
+  writeFileSync(filePath, JSON.stringify(reading))
+  const result = await source.collect()
+  assert.equal(result.now, undefined)
+  assert.equal(result.accounts[0].checkedAt, reading.generatedAt)
+  const offline = []
+  const collector = createCollector({sources:[source], onOffline:info => offline.push(info.status)})
+  for (const checkedAt of [undefined, reading.expiresAt, new Date(reading.now - 10_001).toISOString()]) {
+    reading.accounts[0].groups[0].windows[0].checkedAt = checkedAt
+    writeFileSync(filePath, JSON.stringify(reading))
+    assert.equal((await collector.triggerOnce()).sources[0].error, 'source_failed')
+  }
+  assert.deepEqual(offline, ['stale', 'offline'])
 })

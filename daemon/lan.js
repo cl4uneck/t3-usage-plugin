@@ -2,6 +2,7 @@ import {createServer as httpServer} from 'node:http'
 import {createServer as httpsServer} from 'node:https'
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto'
 import {URL} from 'node:url'
+import {readFileSync} from 'node:fs'
 
 const secret = () => randomBytes(32).toString('base64url')
 const hash = value => createHash('sha256').update(value).digest()
@@ -41,7 +42,14 @@ export function projectLanSnapshot(snapshot, {aliases = []} = {}) {
   const quotas = snapshot?.data?.quotas
   const rows = []
   for (const item of Array.isArray(quotas) ? quotas : []) {
-    if (!item || item.hidden || !Array.isArray(aliases)) continue
+    if (!item || item.hidden || !Array.isArray(aliases) ||
+        (item.environment !== undefined && item.environment !== meta?.environment)) continue
+    const accounts = snapshot.data.accounts
+    if (accounts !== undefined) {
+      const account = Array.isArray(accounts) && accounts.find(row => row?.provider === item.provider && row.account === item.account)
+      if (!account || account.hidden || account.status && account.status !== 'enabled' ||
+          account.environment !== undefined && account.environment !== meta?.environment) continue
+    }
     const grant = aliases.find(entry => label(entry?.alias) && typeof meta?.environment === 'string' &&
       entry.environment === meta.environment && ['provider', 'account', 'group'].every(key =>
         typeof item[key] === 'string' && item[key].length && item[key] === entry[key]))
@@ -66,9 +74,10 @@ const list = document.querySelector('ul')
 function display() {
   const stream = new EventSource('/lan/events')
   stream.onmessage = event => {
-    const {source, rows} = JSON.parse(event.data)
+    const {source, rows, ageMs} = JSON.parse(event.data)
     form.hidden = true
-    message.textContent = source === 'online' ? 'Remaining usage' : 'Source offline · last known usage'
+    message.textContent = source === 'online' ? 'Remaining usage' : 'Source offline · last known usage' +
+      (ageMs == null ? '' : ' · ' + Math.floor(ageMs / 1000) + 's ago')
     list.replaceChildren(...rows.map(row => {
       const li = document.createElement('li')
       const value = row.remainingPercent === null ? 'Unknown' : Math.round(row.remainingPercent) + '%'
@@ -142,12 +151,12 @@ const secureCookie = (name, value) => name + '=' + value + '; Path=/; Secure; Ht
 // The host starts this listener explicitly and pushes each new snapshot once.
 // publicOrigin is the phone-facing HTTPS origin when a tunnel terminates TLS.
 export function createLanServer({
-  host = '127.0.0.1', port = 0, tls, trustedTunnel = false, publicOrigin,
-  now = Date.now, sessionTtlMs = 86_400_000,
+  host = '127.0.0.1', port = 0, tls, tlsCertPath, tlsKeyPath, trustedTunnel = false, publicOrigin,
+  now = Date.now, sessionTtlMs = 86_400_000, staleAfterMs = 120_000, heartbeatMs = 20_000,
 } = {}) {
   const requests = new Map()
   const devices = new Map()
-  let server, starting, origin, authority, heartbeat, pairing, snapshot
+  let server, starting, origin, authority, heartbeat, pairing, snapshot, publishedAt
 
   function revokeDevice(deviceId) {
     const device = devices.get(deviceId)
@@ -208,7 +217,7 @@ export function createLanServer({
     if (request?.status !== 'pending' || !Array.isArray(aliasScope)) return null
     const deviceId = secret()
     const token = secret()
-    const device = {deviceId, aliasScope:structuredClone(aliasScope), tokenHash:hash(token),
+    const device = {deviceId, deviceName:request.deviceName, aliasScope:structuredClone(aliasScope), tokenHash:hash(token),
       expiresAt:now() + sessionTtlMs, streams:new Set()}
     device.timer = setTimeout(() => revokeDevice(deviceId), sessionTtlMs).unref()
     devices.set(deviceId, device)
@@ -245,16 +254,28 @@ export function createLanServer({
     }
   }
 
-  const project = device => projectLanSnapshot(snapshot, {aliases:device.aliasScope})
+  function project(device) {
+    const result = projectLanSnapshot(snapshot, {aliases:device.aliasScope})
+    const time = now()
+    const generated = Date.parse(result.generatedAt)
+    const ageMs = snapshot ? Math.max(0, time - publishedAt, Number.isFinite(generated) ? time - generated : 0) : null
+    if (ageMs >= staleAfterMs) result.source = 'disconnected'
+    for (const row of result.rows) {
+      if (row.quality !== 'fresh') continue
+      if (result.source !== 'online' || time - Date.parse(row.checkedAt) >= staleAfterMs) row.quality = 'stale'
+      else if (Date.parse(row.resetsAt) <= time) row.quality = 'expired'
+    }
+    return {...result, ageMs}
+  }
   const frame = device => 'data: ' + JSON.stringify(project(device)) + '\n\n'
-  function broadcast(keepAlive) {
+  function broadcast() {
     for (const device of devices.values()) {
       if (now() >= device.expiresAt) {
         revokeDevice(device.deviceId)
         continue
       }
       if (!device.streams.size) continue
-      const data = keepAlive ? ': heartbeat\n\n' : frame(device)
+      const data = frame(device)
       for (const res of device.streams) {
         if (res.writableNeedDrain) res.destroy()
         else res.write(data)
@@ -271,6 +292,7 @@ export function createLanServer({
         (req.headers.origin !== undefined && req.headers.origin !== origin.origin) ||
         req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, {error:'forbidden'})
     const url = new URL(req.url, origin)
+    if (url.searchParams.has('token') || url.searchParams.has('code')) return json(res, 401, {error:'unauthorized'})
     const route = req.method + ' ' + url.pathname
     if (route === 'GET /lan/pair') {
       res.writeHead(200, {'Content-Type':'text/html; charset=utf-8',
@@ -294,12 +316,19 @@ export function createLanServer({
     get enabled() { return server?.listening === true },
     async start() {
       if (server) throw new Error('LAN already started')
-      if (!tls && (trustedTunnel !== true || !['127.0.0.1', '::1'].includes(host)))
+      if (tlsCertPath != null || tlsKeyPath != null) {
+        if (!tlsCertPath || !tlsKeyPath || tls) throw new Error('TLS requires one key and certificate pair')
+      }
+      const credentials = tlsCertPath ? {cert:readFileSync(tlsCertPath), key:readFileSync(tlsKeyPath)} : tls
+      if (!credentials && (trustedTunnel !== true || !['127.0.0.1', '::1'].includes(host)))
         throw new Error('LAN requires TLS or a trusted tunnel on loopback')
       if (tls && (!tls.key || !tls.cert)) throw new Error('TLS requires a key and certificate')
-      if (!Number.isInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > 2_147_483_647)
-        throw new RangeError('Invalid device lifetime')
+      if (![sessionTtlMs, staleAfterMs, heartbeatMs].every(ms => Number.isInteger(ms) && ms > 0 && ms <= 2_147_483_647))
+        throw new RangeError('Invalid LAN interval or lifetime')
       if (publicOrigin !== undefined) {
+        if (typeof publicOrigin !== 'string' || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(publicOrigin) ||
+            !URL.canParse(publicOrigin))
+          throw new Error('Expected a plain HTTPS origin')
         origin = new URL(publicOrigin)
         if (origin.protocol !== 'https:' || origin.href !== origin.origin + '/')
           throw new Error('Expected a plain HTTPS origin')
@@ -308,7 +337,7 @@ export function createLanServer({
         if (!res.headersSent) json(res, 400, {error:'bad_request'})
         else res.destroy()
       })
-      server = tls ? httpsServer({key:tls.key, cert:tls.cert}, listener) : httpServer(listener)
+      server = credentials ? httpsServer({key:credentials.key, cert:credentials.cert}, listener) : httpServer(listener)
       try {
         starting = new Promise((resolve, reject) => {
           server.once('error', reject)
@@ -321,8 +350,8 @@ export function createLanServer({
         const address = server.address()
         authority = (host.includes(':') ? '[' + host + ']' : host) + ':' + address.port
         origin ??= new URL('https://' + authority)
-        heartbeat = setInterval(() => broadcast(true), 20_000).unref()
-        return (tls ? 'https://' : 'http://') + authority
+        heartbeat = setInterval(broadcast, Math.min(heartbeatMs, staleAfterMs)).unref()
+        return (credentials ? 'https://' : 'http://') + authority
       } catch (error) {
         server.close()
         server = null
@@ -332,18 +361,32 @@ export function createLanServer({
       }
     },
     getPairingQrPayload() { return server?.listening ? origin.origin + '/lan/pair' : null },
+    getPairingInfo() {
+      const pairingUrl = server?.listening ? origin.origin + '/lan/pair' : null
+      const expiresAt = pairing && !pairing.locked && now() < pairing.expiresAt ? pairing.expiresAt : null
+      return {pairingUrl, qrText:pairingUrl, expiresAt}
+    },
     beginPairing() {
       if (!server?.listening) throw new Error('LAN is disabled')
       pairing = createPairingSession({now})
       return {code:pairing.code, expiresAt:pairing.expiresAt}
     },
-    get pendingApproval() {
+    get pendingApproval() { return this.listPending() },
+    listPending() {
       const pending = []
       for (const id of requests.keys()) {
         const request = lookup(id)
         if (request?.status === 'pending') pending.push({requestId:id, deviceName:request.deviceName})
       }
       return pending
+    },
+    listDevices() {
+      const active = []
+      for (const {deviceId, deviceName, expiresAt} of devices.values()) {
+        if (now() >= expiresAt) revokeDevice(deviceId)
+        else active.push({deviceId, deviceName, expiresAt})
+      }
+      return active
     },
     approvePairing,
     denyPairing(id) {
@@ -356,7 +399,8 @@ export function createLanServer({
     publishSnapshot(next) {
       if (!server?.listening) return
       snapshot = structuredClone(next)
-      broadcast(false)
+      publishedAt = now()
+      broadcast()
     },
     async close() {
       // Closing during DNS resolution can suppress the listening event.

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const paths = ['dist/usage-monitor.mjs', 'dist/usage-monitor.css', 'artifacts/demo.html', 'artifacts/t3-usage-monitor-module.zip'];
+const paths = ['dist/usage-monitor.mjs', 'dist/usage-monitor.css', 'artifacts/demo.html', 'artifacts/t3-usage-monitor-module.zip', 'artifacts/t3-usage-monitor-companion.zip'];
 export function artifactInfo(root = process.cwd()) {
   return paths.flatMap(p => { try { const b = fs.readFileSync(path.join(root, p)); return [{path:p, sha256:createHash('sha256').update(b).digest('hex'), sizeBytes:b.length}]; } catch (error) { if (error.code === 'ENOENT') return []; throw error; } });
 }
@@ -24,7 +24,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const py = process.platform === 'win32' ? 'python' : 'python3';
       const commands = [
         ['dependencies', 'npm ci'], ['browser', process.platform === 'linux' ? 'npx --no-install playwright-core install --with-deps chromium' : 'npx --no-install playwright-core install chromium'], ['version', 'npm run version:check'], ['build', 'npm run build'],
-        ['tests', 'npm test'], ['privacy', 'node scripts/verify-privacy.mjs'],
+        ['tests', 'npm test'], ['module ZIP', py+' scripts/verify_zip.py --type module'],
+        ['companion ZIP', py+' scripts/verify_zip.py --type companion'], ['privacy', 'node scripts/verify-privacy.mjs'],
         ['contract dependencies', `${py} -m pip install jsonschema==4.26.0`],
         ['contracts', `${py} scripts/monitor_contracts.py`], ['node installer syntax', 'node --check install.mjs'],
         ...(process.platform === 'win32' ? [['PowerShell installer syntax', 'pwsh -NoProfile -Command "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$e); if ($e) { $e; exit 1 }"']] : [['shell installer syntax', 'bash -n install.sh']]),

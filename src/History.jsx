@@ -5,7 +5,7 @@ import {compact as ruCompact,palette,pct} from './format.js'
 import {Filter} from './Filter.jsx'
 import {label} from './Overview.jsx'
 
-const ranges={day:'rangeDay',week:'rangeWeek',month:'rangeMonth','24h':'h24','7d':'d7','30d':'d30','90d':'d90'}
+const ranges={day:'rangeDay',week:'rangeWeek',month:'rangeMonth','24h':'h24','7d':'d7','30d':'d30','90d':'d90','365d':'d365',all:'rangeAll'}
 export const rangeLabel=(lang,range)=>label(lang,ranges[range],range[0].toUpperCase()+range.slice(1))
 
 export function downloadText(content,filename,type='application/json') {
@@ -22,7 +22,8 @@ export function historyView(history,historyStore,{range='day',now,driver='all',h
   const stored=Array.isArray(historyStore?.entries)
   const latest=raw.reduce((max,b)=>Math.max(max,Date.parse(b?.hourStart??b?.day)||0),0)
   const at=now??(!stored&&latest&&['24h','7d','30d','90d'].includes(range)?latest:Date.now())
-  const base=stored?normalizeHistoryStore(historyStore):createHistoryStore({environmentId:raw[0]?.environmentId})
+  const base=stored?normalizeHistoryStore(historyStore):createHistoryStore({environmentId:raw[0]?.environmentId,
+    retentionDays:range==='all'?null:range==='365d'?365:undefined})
   const store=base.entries.length||!raw.length?base:mergeHistoryBuckets(base,raw,{observedAt:at})
   const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone
   const result=queryHistory(store,{range,driver,hiddenDrivers,groupBy,now:at,timeZone})
@@ -50,11 +51,14 @@ export function CostSummary({sum,lang}) {
 function Chart({series,range,lang,compact,local}) {
   const peak=series.reduce((max,v)=>Math.max(max,v.tokens),1)
   const hourly=range==='24h'
-  const tick=k=>hourly?new Date(k).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'}):k.slice(5).split('-').reverse().join('.')
+  const monthly=series[0]?.key.length===7
+  const tick=k=>hourly?new Date(k).toLocaleTimeString(lang,{hour:'2-digit',minute:'2-digit'}):
+    (monthly?k:k.slice(5)).split('-').reverse().join('.')
+  const interval=hourly?local('по часам','hourly','每小时'):monthly?local('по месяцам','monthly','每月'):local('по дням','daily','每天')
   const last=series.length-1
-  const visible=i=>hourly?[0,Math.floor(last/2),last].includes(i):i===last||(i%Math.ceil(series.length/5)===0&&i<last-series.length/9)
-  return <div className="tm-chart">
-    <div><strong>{local('Динамика расхода','Usage over time','用量趋势')}</strong><span>{local('токены','tokens','令牌')} · {hourly?local('по часам','hourly','每小时'):local('по дням','daily','每天')}</span></div>
+  const visible=i=>hourly||monthly?[0,Math.floor(last/2),last].includes(i):i===last||(i%Math.ceil(series.length/5)===0&&i<last-series.length/9)
+  return <div className="tm-chart" style={{'--tm-chart-gap':Math.min(.65,40/series.length)+'cqw'}}>
+    <div><strong>{local('Динамика расхода','Usage over time','用量趋势')}</strong><span>{local('токены','tokens','令牌')} · {interval}</span></div>
     <div className="tm-chart-plot">
       <div className="tm-yaxis"><span>{compact(peak)}</span><span>{compact(peak/2)}</span><span>0</span></div>
       <div className="tm-bars">{series.map(v=><div key={v.key} title={v.key+' · '+exact(v,lang)} style={{height:Math.max(.5,100*v.tokens/peak)+'%'}}/>)}</div>

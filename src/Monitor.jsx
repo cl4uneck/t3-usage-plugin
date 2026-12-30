@@ -9,9 +9,11 @@ import {Filter,filterRows} from './Filter.jsx'
 import {Overview,countdown,reliableEta} from './Overview.jsx'
 import {Providers} from './Providers.jsx'
 import {History,historyView,cost,rangeLabel} from './History.jsx'
+import {estimateHistoryBytes,historyStorageKey,isForeverRetention} from './historyStore.js'
+import {useStored} from './storage.js'
 import {Agents} from './Agents.jsx'
 import {Report} from './Report.jsx'
-import {SecondaryWindow} from './popout.jsx'
+import {SecondaryWindow,openCompanionPopout} from './popout.jsx'
 import {TABS,normalizeLayout,applyPreset,orderDepletionFirst,activeSubscriptions} from './grid.js'
 import {createDiagnostics,recordDiagnostic,clearDiagnostics} from './diagnostics.js'
 import {buildRunTree} from './runs.js'
@@ -293,14 +295,23 @@ function Dashboard({layout,rows,now,lang,overview,context,tokenSummary,runEvents
   </div>
 }
 
-// Settings uses duration labels and a checkbox. Keep the stored preference schema numeric and explicit.
-function PanelSettings({prefs,setPrefs,layout,...props}) {
+function PanelSettings({prefs,setPrefs,layout,historyStore,environmentId,...props}) {
+  const stored=useStored(historyStorageKey(environmentId),null)
+  const journal=historyStore??stored
+  const historyStorageStats=useMemo(()=>{
+    if(!journal)return {bytes:0,entries:0}
+    try { return estimateHistoryBytes(journal) } catch { return null }
+  },[journal])
+  const historyRetention=isForeverRetention(prefs.historyRetentionDays)?'forever':prefs.historyRetentionDays+'d'
   const update=patch=>{
-    if('historyRetention' in patch)return setPrefs({historyRetentionDays:parseInt(patch.historyRetention,10)})
-    if('popoutEnabled' in patch)return setPrefs({enableSecondaryWindow:patch.popoutEnabled})
+    if('historyRetention' in patch)return setPrefs({historyRetentionDays:patch.historyRetention==='forever'?null:parseInt(patch.historyRetention,10)})
+    if('popoutEnabled' in patch){
+      const {popoutEnabled,...rest}=patch
+      return setPrefs({...rest,enableSecondaryWindow:popoutEnabled})
+    }
     setPrefs(patch)
   }
-  return <Settings {...props} prefs={{...prefs,historyRetention:prefs.historyRetentionDays+'d',popoutEnabled:prefs.enableSecondaryWindow}}
+  return <Settings {...props} historyStorageStats={historyStorageStats} prefs={{...prefs,historyRetention,popoutEnabled:prefs.enableSecondaryWindow}}
     setPrefs={update} layout={layout} onLayoutChange={items=>setPrefs({widgetLayout:items.map((item,order)=>({...item,order}))})}/>
 }
 
@@ -316,7 +327,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   const [selectedAccounts,setSelected]=useState([])
   const [popped,pop]=useState(false)
   const [target,setTarget]=useState(null)
-  const [blocked,setBlocked]=useState(false)
+  const [popoutError,setPopoutError]=useState(null)
   const [diagnostics,setDiagnostics]=useState(()=>createDiagnostics({appVersion:currentVersion,t3Version:capabilities?.runningT3Version}))
   useEffect(()=>{
     if(refreshError)setDiagnostics(log=>recordDiagnostic(log,{code:'REFRESH_FAILED',level:'warn'}))
@@ -334,7 +345,22 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   const {hiddenAccounts,hiddenGroups,hiddenDrivers,favoriteAccounts,colorThresholds,widgetLayout,gridPreset,enableSecondaryWindow}=mergedPrefs
   const layout=useMemo(()=>widgetLayout?normalizeLayout([...widgetLayout].sort((a,b)=>a.order-b.order),gridPreset):applyPreset(gridPreset),
     [widgetLayout,gridPreset])
-  useEffect(()=>{if(!enableSecondaryWindow){pop(false);setBlocked(false)}},[enableSecondaryWindow])
+  const win03=mergedPrefs.companion.popoutMode==='win03'
+  useEffect(()=>{
+    pop(false)
+    setPopoutError(null)
+  },[enableSecondaryWindow,win03,mergedPrefs.companion.popoutUrl])
+  function popoutFailed(error) {
+    pop(false)
+    setPopoutError(error)
+    setDiagnostics(log=>recordDiagnostic(log,{code:error.reason,level:'warn',component:'popout'}))
+  }
+  function togglePopout() {
+    setPopoutError(null)
+    if(!win03)return pop(!popped)
+    const result=openCompanionPopout(mergedPrefs.companion.popoutUrl)
+    if(!result.ok)popoutFailed(result)
+  }
   const isUsed=used??mergedPrefs.showUsed
   const {handlers,dock,dockWidth,maxVisible}=usePlacement(shell,mergedPrefs.position,setPrefs,dragMode,!example&&inHost)
   const t=tr(lang)
@@ -438,7 +464,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   },[open,settings,dragMode])
   const compact=!open||dragMode
   const GearIcon=settings?X:Gear
-  const detached=enableSecondaryWindow&&popped
+  const detached=!win03&&enableSecondaryWindow&&popped
   const panelActive=!compact&&!settings
   const subscriptions=activeSubscriptions(layout,panelActive||detached?tab:null)
   const nav=<nav style={{flexWrap:'wrap'}}>{TABS.map(id=>{
@@ -516,25 +542,24 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
       <div className="tm-top"><div className="tm-logo"><Activity size={21} strokeWidth={2.4}/></div>
         <h2>{settings?t.settings:'Usage Monitor'}</h2><span className="tm-tag">{example?t.demo:t.t3}</span>
         {!settings&&headerActions}
-        {!settings&&enableSecondaryWindow&&<button type="button" className="tm-popout" aria-label={t.openPopout}
-          title={t.openPopout} aria-pressed={popped} onClick={()=>{setBlocked(false);pop(!popped)}}>↗</button>}
+        {!settings&&(enableSecondaryWindow||win03)&&<button type="button" className="tm-popout" aria-label={t.openPopout}
+          title={t.openPopout} aria-pressed={win03?undefined:popped} onClick={togglePopout}>↗</button>}
         <button ref={settingsBtnRef} aria-label={settings?t.close:t.settings} title={settings?t.close:t.settings} onClick={()=>configure(!settings)}><GearIcon size={17}/></button>
         <button ref={collapseButton} aria-label={t.collapse} title={t.collapse} onClick={()=>close()}><Minus size={18}/></button>
       </div>
-      {blocked&&<p role="alert">{t.popoutBlocked}</p>}
+      {!settings&&popoutError&&<div className="tm-popout-status" role="alert">
+        {popoutError.reason==='POPOUT_BLOCKED'&&<strong>{popoutError.unconfirmed?t.popoutUnconfirmed:t.popoutBlocked}</strong>}
+        {popoutError.fallbackToWin03&&<span>{t.win03Unavailable}</span>}
+      </div>}
       {settings?<PanelSettings drivers={[...new Set([...enabled,...tracked.map(r=>r.driver),...hiddenDrivers].map(canonicalDriver))]}
-        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,updates,dragBtnRef,layout,storageHealth,onClearStorageHealth}}
+        prefs={mergedPrefs} {...{setPrefs,lang,currentVersion,updates,dragBtnRef,layout,storageHealth,onClearStorageHealth,historyStore,environmentId}}
         builtForT3Version={capabilities?.builtForT3Version} onDrag={()=>drag(true)}/>:nav}
       {body}
       <footer><div><span className="tm-dot"/>{example?(data.demoLabel??t.demo):local('Данные T3','T3 data','T3 数据')}</div>
         <div title={tokenTitle}>{t.context} <i><b style={{width:(context??0)+'%'}}/></i>{tokenSummary?tokenSummary+' ('+(context===null?'—':pct(context))+')':context===null?'—':pct(context)}</div></footer>
     </div>}
-    {enableSecondaryWindow&&<SecondaryWindow enabled open={popped} theme={theme} bounds={{width:700,height:720}}
-      onClose={()=>pop(false)} onError={()=>{
-        pop(false)
-        setBlocked(true)
-        setDiagnostics(log=>recordDiagnostic(log,{code:'POPOUT_BLOCKED',level:'warn',component:'popout'}))
-      }}>
+    {!win03&&enableSecondaryWindow&&<SecondaryWindow enabled open={popped} theme={theme} bounds={{width:700,height:720}}
+      onClose={()=>pop(false)} onError={popoutFailed}>
       <div lang={lang} className={'t3-monitor tm-size-'+mergedPrefs.size+' tm-'+theme}>
         <div className="tm-shell"><div className="tm-panel">
           <div className="tm-top"><h2>Usage Monitor</h2>{headerActions}</div>

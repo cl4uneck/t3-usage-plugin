@@ -1,6 +1,45 @@
 import React,{useCallback} from 'react'
+import {compactHistoryEntries,decodeHistoryStore,encodeHistoryStore,historyStorageKey} from './historyStore.js'
 
 const prefix='t3-usage-monitor:'
+const isHistoryKey=key=>key.startsWith('history-v1-')
+const serialize=(key,value)=>JSON.stringify(isHistoryKey(key)&&value?encodeHistoryStore(value):value)
+
+function parseStored(key,raw) {
+  if(raw===null)return {raw}
+  const parsed=JSON.parse(raw)
+  if(!isHistoryKey(key))return {raw,value:parsed}
+  const value=decodeHistoryStore(parsed)
+  if(historyStorageKey(value.environmentId)!==key)throw new Error('History environment mismatch')
+  return {raw,value,legacy:parsed.schema===1}
+}
+
+export function normalizeCompanionPopoutUrl(raw) {
+  // Match the literal authority and path before a URL parser can rewrite them.
+  const match=typeof raw==='string'&&/^http:\/\/(?:127\.0\.0\.1|localhost):([1-9]\d{0,4})\/popout$/.exec(raw)
+  return match&&Number(match[1])<=65535?raw:''
+}
+
+export function normalizeCompanion(raw) {
+  return {popoutMode:raw?.popoutMode==='win03'?'win03':'disabled',
+    popoutUrl:normalizeCompanionPopoutUrl(raw?.popoutUrl)}
+}
+
+export function normalizeAlerts(raw) {
+  const {warnPct,criticalPct,preResetMins}=raw??{}
+  const valid=Number.isInteger(warnPct)&&Number.isInteger(criticalPct)&&
+    criticalPct>=0&&criticalPct<warnPct&&warnPct<=100
+  const time=(value,fallback)=>typeof value==='string'&&/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)?value:fallback
+  return {
+    enabled:raw?.enabled===true,warnPct:valid?warnPct:20,criticalPct:valid?criticalPct:10,
+    depletedOnly:raw?.depletedOnly===true,
+    preResetMins:Array.isArray(preResetMins)?[5,15,30].filter(n=>preResetMins.includes(n)):[15],
+    quietHoursEnabled:raw?.quietHoursEnabled===true,
+    quietStart:time(raw?.quietStart,'23:00'),quietEnd:time(raw?.quietEnd,'08:00'),
+    systemNotify:raw?.systemNotify===true,
+  }
+}
+
 const cache=new Map()
 const listeners=new Map()
 const healthListeners=new Set()
@@ -67,7 +106,7 @@ export function getStored(key,fallback,refresh=false) {
     try {
       const raw=window.localStorage.getItem(prefix+key)
       if(!entry||(!entry.memoryOnly&&entry.raw!==raw)) {
-        try { entry={raw,value:raw===null?undefined:JSON.parse(raw)} }
+        try { entry=parseStored(key,raw) }
         catch {
           entry={raw:null}
           if(!health.corruptedKeys.includes(key))
@@ -84,7 +123,7 @@ export function getStored(key,fallback,refresh=false) {
 }
 
 export function setStored(key,value) {
-  const raw=JSON.stringify(value)
+  const raw=serialize(key,value)
   if(raw===undefined||cache.get(key)?.raw===raw) return
   const entry={raw,value}
   try { window.localStorage.setItem(prefix+key,raw) }
@@ -97,7 +136,7 @@ export function setStored(key,value) {
 }
 
 export function revertStoredCache(key,value) {
-  const raw=JSON.stringify(value)
+  const raw=serialize(key,value)
   if(raw===undefined) {
     cache.delete(key)
     notify(key)
@@ -155,5 +194,14 @@ export function useStored(key,fallback) {
   const subscribe=useCallback(fn=>subscribeStored(key,fn),[key])
   const snapshot=()=>getStored(key,undefined)
   const value=React.useSyncExternalStore(subscribe,snapshot,snapshot)
+  React.useEffect(()=>{
+    if(!isHistoryKey(key)||!value)return
+    // Persist migrations even without fresh readings or a change in row count.
+    const entry=cache.get(key)
+    if(entry?.value!==value)return
+    const entries=compactHistoryEntries(value.entries,Date.now(),value.retentionDays===null)
+    if(entry.legacy||entries.length!==value.entries.length||entries.some((e,i)=>e!==value.entries[i]))
+      setStored(key,{...value,entries})
+  },[key,value])
   return value===undefined?fallback:value
 }

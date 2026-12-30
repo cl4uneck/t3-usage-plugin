@@ -189,3 +189,98 @@ export function evaluateAlerts(state, snapshotRows, config, now) {
   }
   return {state: {windows, seen, log}, pendingEvents, groupedNotifications: [...groups.values()], log}
 }
+
+export const clearAlertJournal = clearAlertLog
+
+function parseKey(key, length) {
+  try {
+    const parts = JSON.parse(key)
+    if (Array.isArray(parts) && parts.length === length && parts.every(value =>
+      value == null || Number.isFinite(value) || (typeof value === 'string' && value.length <= 256))) return parts
+  } catch { /* Ignore corrupt persisted entries. */ }
+}
+
+export function hydrateAlertState(raw) {
+  const state = createAlertState()
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch { return state }
+  }
+  if (!raw || typeof raw !== 'object') return state
+  for (const [key, value] of Object.entries(raw.windows ?? {})) {
+    if (!parseKey(key, 5) || !value || !Number.isSafeInteger(value.generation) || value.generation < 0 ||
+        !(typeof value.cycleId === 'string' || Number.isFinite(value.cycleId)) ||
+        ![value.resetAt, value.checkedAt, value.remaining].every(v => v === null || Number.isFinite(v)) ||
+        value.remaining < 0 || value.remaining > 100) continue
+    const {cycleId, resetAt, generation, remaining, checkedAt} = value
+    state.windows[key] = {cycleId, resetAt, generation, remaining, checkedAt}
+  }
+  for (const [key, value] of Object.entries(raw.seen ?? {}).slice(-maxSeenKeys)) {
+    if (value === true && parseKey(key, 8)) state.seen[key] = true
+  }
+  const fields = ['environmentId', 'instanceId', 'loginGen', 'group', 'windowKey', 'cycleId',
+    'eventType', 'offset', 'remaining', 'checkedAt', 'resetAt', 'key', 'at', 'status', 'systemNotify', 'reason']
+  if (Array.isArray(raw.log)) for (const entry of raw.log.slice(-maxLogEntries)) {
+    if (!entry || !Number.isFinite(entry.at) || !parseKey(entry.key, 8) || alertEventKey(entry) !== entry.key ||
+        !['recorded', 'delivered', 'failed', 'suppressed-quiet'].includes(entry.status)) continue
+    const safe = Object.fromEntries(fields.filter(key => Object.hasOwn(entry, key) &&
+      (entry[key] == null || ['number', 'string', 'boolean'].includes(typeof entry[key]))).map(key => [key, entry[key]]))
+    if (Array.isArray(entry.offsets)) safe.offsets = entry.offsets.filter(Number.isFinite)
+    state.log.push(safe)
+  }
+  return state
+}
+
+// Return a detached JSON-compatible value, without optional private labels.
+export function serializeAlertState(state) {
+  return hydrateAlertState(state)
+}
+
+export function cancelAccountAlerts(state, accountKey) {
+  const match = key => {
+    const [environmentId, instanceId, loginGen] = JSON.parse(key)
+    return accountKey === instanceId || accountKey === JSON.stringify([environmentId, instanceId, loginGen])
+  }
+  return {...state, windows:Object.fromEntries(Object.entries(state.windows).filter(([key]) => !match(key)))}
+}
+
+// A restored baseline is useful for deadlines and deduplication only. It must
+// never be considered evidence that a quota has recovered.
+export function restoredAlertRows(state) {
+  return Object.entries(state.windows).map(([key, value]) => {
+    const [environmentId, instanceId, loginGen, group, windowKey] = JSON.parse(key)
+    return {...value, environmentId, instanceId, loginGen, group, windowKey, live:false}
+  })
+}
+
+export function plannedAlerts(state, rows, config = {}) {
+  const settings = {...DEFAULT_ALERT_CONFIG, ...config}
+  const hours = {...DEFAULT_ALERT_CONFIG.quietHours, ...config.quietHours}
+  const plans = new Map()
+  if (!settings.enabled) return []
+  for (const row of observations(rows, settings)) {
+    const {environmentId, instanceId, loginGen, group, windowKey} = row.target
+    const account = [environmentId, instanceId, loginGen]
+    const plan = state.windows[JSON.stringify([...account, group, windowKey])] ?? row
+    const {resetAt, cycleId = resetAt} = plan
+    if (resetAt == null || (settings.depletedOnly && plan.remaining !== 0)) continue
+    const expected = {...row.target, cycleId, eventType:'expected-reset'}
+    if (state.seen[alertEventKey(expected)]) continue
+    function add(event, at) {
+      const key = alertEventKey(event)
+      if (state.seen[key] || !Number.isFinite(at)) return
+      plans.set(key, {key, accountKey:JSON.stringify(account), at, eventType:event.eventType,
+        systemNotify:settings.systemNotify === true && !isQuiet(hours, at)})
+    }
+    for (const offset of settings.resetLeadMinutes) {
+      if (Number.isFinite(offset) && offset > 0)
+        add({...expected, eventType:'pre-reset', offset}, resetAt - offset * minute)
+    }
+    if (settings.notifyExpectedReset) add(expected, resetAt)
+  }
+  return [...plans.values()].sort((a, b) => a.at - b.at)
+}
+
+export function getNextEvaluationTime(state, rows, config, now = Date.now()) {
+  const next = plannedAlerts(state, rows, config)[0]
+  return next ? Math.max(now, next.at) : null
+}

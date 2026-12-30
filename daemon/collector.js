@@ -1,9 +1,40 @@
+import {mkdirSync} from 'node:fs'
+import {readFile} from 'node:fs/promises'
+import {dirname} from 'node:path'
+import {acquireExclusiveLock} from './store.js'
+import {validSnapshot} from '../core/projection.js'
+
+// A local bridge to a measured snapshot, never a provider poll. A successful
+// file read or a changed file timestamp says nothing about measurement age.
+export function createJsonFileSource({filePath, maxAgeMs = 120_000, now = Date.now} = {}) {
+  if (!filePath || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) throw new Error('Invalid local source')
+  return {id:'local-file', kind:'bridge', async collect({signal} = {}) {
+    const snapshot = JSON.parse(await readFile(filePath, {encoding:'utf8', signal}))
+    if (!validSnapshot(snapshot) || typeof snapshot.epoch !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(snapshot.epoch) ||
+        !Number.isSafeInteger(snapshot.sequence) || snapshot.sequence < 0 ||
+        (snapshot.snapshotVersion !== undefined && snapshot.snapshotVersion !== snapshot.sequence))
+      throw new Error('Invalid local snapshot')
+    const at = now()
+    const samples = snapshot.accounts.filter(row => !row.hidden && row.status === 'enabled' &&
+      (row.environment === undefined || row.environment === snapshot.environment))
+      .flatMap(row => [row, ...(row.groups ?? []).flatMap(group => group.windows)])
+    if (!samples.length || samples.some(row => {
+      const checked = Date.parse(row.checkedAt)
+      return !(checked <= at && checked > at - maxAgeMs)
+    })) throw new Error('Missing or stale measurement')
+    delete snapshot.now
+    snapshot.freshnessMs = Math.min(snapshot.freshnessMs ?? Infinity, maxAgeMs)
+    return snapshot
+  }}
+}
+
 // One owner in this companion process, including manually triggered polls.
 // Sources are explicit {id, collect({signal})} adapters returning JSON readings.
 let owner = null
 
 export function createCollector({
-  sources = [], intervalMs = 30_000, enabled = true, onSnapshot, onError,
+  sources = [], intervalMs = 30_000, enabled = true, onSnapshot, onError, onOffline, lockPath,
 } = {}) {
   if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647) {
     throw new RangeError('Invalid collection interval')
@@ -21,10 +52,24 @@ export function createCollector({
   let running = false
   let timer, controller, inFlight
   let snapshotVersion = 0
+  let failures = 0
+  let releaseFile
 
   function acquire() {
+    if (owner === identity) return
     if (owner && owner !== identity) throw new Error('Collector already active')
+    if (lockPath) {
+      mkdirSync(dirname(lockPath), {recursive:true, mode:0o700})
+      releaseFile = acquireExclusiveLock(lockPath, {busy:'Collector already active'})
+    }
     owner = identity
+  }
+
+  function release() {
+    if (owner !== identity) return
+    owner = null
+    releaseFile?.()
+    releaseFile = undefined
   }
 
   async function report(error, id) {
@@ -50,7 +95,16 @@ export function createCollector({
     if (signal.aborted) return
     for (const source of readings) lastSuccess.set(source.id, source.lastSuccessAt)
     const snapshot = {snapshotVersion: ++snapshotVersion, generatedAt: new Date().toISOString(), sources: readings}
-    try { await onSnapshot?.(snapshot) } catch (error) { await report(error) }
+    let failed = readings.length > 0 && readings.every(row => row.error)
+    try { await onSnapshot?.(snapshot) } catch (error) {
+      failed = true
+      await report(error)
+    }
+    failures = failed ? failures + 1 : 0
+    if (!signal.aborted && failures > 0 && failures <= 2) {
+      try { await onOffline?.({failures, status:failures === 1 ? 'stale' : 'offline'}) }
+      catch (error) { await report(error) }
+    }
     return snapshot
   }
 
@@ -63,7 +117,7 @@ export function createCollector({
     inFlight = Promise.resolve().then(() => poll(controller.signal)).finally(() => {
       inFlight = controller = null
       if (running) timer = setTimeout(triggerOnce, intervalMs)
-      else owner = null
+      else release()
     })
     return inFlight
   }
@@ -73,7 +127,7 @@ export function createCollector({
     clearTimeout(timer)
     controller?.abort()
     // Keep the lock until even an adapter that ignores abort has settled.
-    if (!inFlight && owner === identity) owner = null
+    if (!inFlight) release()
     return inFlight ?? Promise.resolve()
   }
 

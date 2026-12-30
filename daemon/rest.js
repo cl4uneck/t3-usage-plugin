@@ -3,6 +3,7 @@ import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto'
 import {URLSearchParams} from 'node:url'
 import * as api from '../core/projection.js'
 import {popoutScript, renderServicePopoutHtml} from './popout-view.js'
+import {displayCredential} from './obs.js'
 
 const identifier = /^[A-Za-z0-9_-]{1,64}$/
 const operations = {
@@ -113,21 +114,51 @@ export function createRestServer({
     throw new TypeError('Missing state reader')
 
   const tokens = new Map()
+  const grants = new Map()
   const reads = new Map()
   let authority
 
-  function issueToken({id, permissions}) {
+  function issueToken({id, permissions, ttlMs = null}) {
     if (typeof id !== 'string' || !id || tokens.has(id)) throw new Error('Invalid or duplicate token ID')
+    if (ttlMs !== null && (!Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 2_147_483_647))
+      throw new RangeError('Invalid grant lifetime')
     const secret = randomBytes(32).toString('base64url')
-    tokens.set(id, {id, digest:hash(secret), permissions:structuredClone(permissions),
+    const createdAt = Date.now()
+    const expiresAt = ttlMs == null ? null : createdAt + ttlMs
+    const profile = structuredClone(permissions)
+    grants.set(id, {id, tokenId:id, scopes:profile?.scopes ?? [], allowedEnvironments:profile?.allowedEnvironments ?? [],
+      createdAt, expiresAt, revoked:false})
+    tokens.set(id, {id, digest:hash(secret), permissions:profile, expiresAt,
+      expiry:ttlMs && setTimeout(() => revokeToken(id), ttlMs).unref(),
       streams:new Set(), cache:new Map(), reset:0, count:0})
     return secret
+  }
+
+  function issueDisplayGrant({environment = 'local', ttlMs = 12 * 60 * 60_000} = {}) {
+    if (typeof environment !== 'string' || !identifier.test(environment) || ttlMs == null)
+      throw new Error('Invalid display grant')
+    const id = randomUUID()
+    const token = issueToken({id, ttlMs, permissions:{scopes:['display:read'], allowedEnvironments:[environment],
+      allowSnapshot:true}})
+    return {id, tokenId:id, token, environment, expiresAt:tokens.get(id).expiresAt}
+  }
+
+  function valid(token) {
+    if (tokens.get(token.id) !== token) return false
+    if (token.expiresAt === null || Date.now() < token.expiresAt) return true
+    revokeToken(token.id)
+    return false
   }
 
   function revokeToken(id) {
     const token = tokens.get(id)
     if (!token) return false
     tokens.delete(id)
+    clearTimeout(token.expiry)
+    grants.get(id).revoked = true
+    if (grants.size > tokens.size + 256) {
+      for (const [key, grant] of grants) if (grant.revoked) { grants.delete(key); break }
+    }
     token.cache.clear()
     for (const {res} of token.streams) {
       if (res.writableNeedDrain) res.destroy()
@@ -143,12 +174,15 @@ export function createRestServer({
     reads.clear()
   }
 
-  function authenticate(req) {
-    if (req.headersDistinct.authorization?.length !== 1) return
-    const match = /^Bearer ([\w-]{43})$/i.exec(req.headers.authorization)
-    if (!match) return
-    const digest = hash(match[1])
-    for (const token of tokens.values()) if (timingSafeEqual(token.digest, digest)) return token
+  async function authenticate(req) {
+    const value = await displayCredential(req, 't3_um_display_session')
+    if (!value || !/^[\w-]{43}$/.test(value)) return
+    const digest = hash(value)
+    const cookie = req.method === 'GET' && req.headers.authorization === undefined
+    for (const token of tokens.values()) {
+      const expected = cookie ? token.cookieDigest : token.digest
+      if (expected && timingSafeEqual(expected, digest) && valid(token)) return token
+    }
   }
 
   // The publisher supplies the routing alias separately from the closed
@@ -198,10 +232,11 @@ export function createRestServer({
     if (req.headersDistinct.host?.length !== 1 || req.headers.host !== authority ||
         (req.headers.origin !== undefined && req.headers.origin !== 'http://' + authority))
       return problem(res, 403)
-    if (req.method !== 'GET') return problem(res, 405)
+    const login = req.method === 'POST' && req.url === '/popout/session' && enablePopoutView === true
+    if (!login && req.method !== 'GET') return problem(res, 405)
     if (req.url.length > 4096 || !req.url.startsWith('/') || req.url.includes('#')) return problem(res, 400)
     const [path, query] = req.url.split(/\?(.*)/s)
-    if (path === '/display/popout') {
+    if (path === '/display/popout' || path === '/popout') {
       if (enablePopoutView !== true) return problem(res, 404)
       if (query) return problem(res, 400)
       // Static sign-in shell only. The browser supplies its own display grant.
@@ -212,7 +247,7 @@ export function createRestServer({
       return res.end(html)
     }
 
-    const token = authenticate(req)
+    const token = await authenticate(req)
     if (!token) return problem(res, 401)
     const now = Date.now()
     if (now >= token.reset) {
@@ -220,6 +255,15 @@ export function createRestServer({
       token.count = 0
     }
     if (++token.count > rateLimitPerMin) return problem(res, 429, Math.ceil((token.reset - now) / 1000))
+    if (login) {
+      const {permissions} = token
+      if (permissions?.scopes?.length !== 1 || permissions.scopes[0] !== 'display:read' ||
+          permissions.allowSnapshot !== true) return problem(res, 403)
+      const cookie = randomBytes(32).toString('base64url')
+      token.cookieDigest = hash(cookie)
+      res.setHeader('Set-Cookie', 't3_um_display_session=' + cookie + '; HttpOnly; SameSite=Strict; Path=/api/v1')
+      return res.writeHead(204).end()
+    }
     const name = path.replace(/^\/(?:api\/v1\/)?/, '')
     if (name === 'help') {
       if (query) return problem(res, 400)
@@ -242,7 +286,7 @@ export function createRestServer({
     const entry = read(key, health ? getHealthState : getSnapshot, environment)
     const state = await entry.ready
     if (res.destroyed) return
-    if (tokens.get(token.id) !== token) return problem(res, 401)
+    if (!valid(token)) return problem(res, 401)
     if (!state || reads.get(key) !== entry) {
       // Preserve validation and scope failures even with no published state.
       const {status} = operations[name]({environment}, params, permissions)
@@ -285,7 +329,12 @@ export function createRestServer({
   }))
   server.maxConnections = 128
   return {
-    issueToken, revokeToken, revokeAll, publishEvent,
+    issueToken, issueDisplayGrant, revokeToken, revokeAll, publishEvent,
+    listGrants:() => structuredClone([...grants.values()]),
+    getPopoutInfo() {
+      const enabled = enablePopoutView === true && server.listening
+      return {enabled, url:enabled ? 'http://' + authority + '/popout' : null}
+    },
     address:() => server.address(),
     async start() {
       await new Promise((resolve, reject) => {

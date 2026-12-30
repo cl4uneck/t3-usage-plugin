@@ -6,12 +6,16 @@ repo=cl4uneck/t3-usage-plugin
 dir=${T3_USAGE_MONITOR_DIR:-"$HOME/t3code-usage-monitor"}
 version=${T3_CODE_VERSION:-}
 source_build=false
+companion_action=
 while (($#)); do
   case "$1" in
     --source-build) source_build=true ;;
+    --with-companion|--uninstall-companion)
+      [[ -z $companion_action ]] || { echo 'Choose one companion action.' >&2; exit 1; }
+      companion_action=$1 ;;
     --dir) dir=${2:?Missing directory}; shift ;;
     --version|--t3-version) version=${2:?Missing version}; shift ;;
-    -h|--help) echo 'bash install.sh [--version 0.1.18] [--dir PATH] [--source-build]'; exit 0 ;;
+    -h|--help) echo 'bash install.sh [--version 0.1.18] [--dir PATH] [--source-build] [--with-companion | --uninstall-companion]'; exit 0 ;;
     -*) echo "Unknown option: $1" >&2; exit 1 ;;
     *) version=$1 ;;
   esac
@@ -40,6 +44,23 @@ detect_version() {
   return 1
 }
 
+if [[ -n $companion_action ]]; then
+  command -v node >/dev/null && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' ||
+    { echo 'The companion requires Node.js 22 or later.' >&2; exit 1; }
+  if [[ $companion_action == --uninstall-companion ]]; then
+    folder="$dir/companion"
+    [[ -e $folder || -L $folder ]] || { echo 'Companion is not installed.'; exit 0; }
+    marker="$folder/.t3-usage-monitor"
+    [[ -d $folder && ! -L $folder && -f $marker && ! -L $marker &&
+       $(cat -- "$marker") == 'T3 Usage Monitor Companion' && ! -L $folder/daemon &&
+       -f $folder/daemon/index.js && ! -L $folder/daemon/index.js ]] ||
+      { echo 'Refusing to remove an unmanaged companion folder.' >&2; exit 1; }
+    (cd -- "$folder" && node daemon/index.js cleanup)
+    rm -rf -- "$folder"
+    echo 'Companion removed.'
+    exit 0
+  fi
+fi
 if [[ -z $version ]]; then version=$(detect_version || true); fi
 version=${version#v}
 if [[ -n $version && ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
@@ -47,6 +68,11 @@ if [[ -n $version && ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
 fi
 args=(--dir "$dir")
 if [[ -n $version ]]; then args+=(--version "$version"); fi
+if [[ -n $companion_action ]]; then args+=("$companion_action"); fi
+if [[ $companion_action == --with-companion && $source_build == false && -f ${BASH_SOURCE[0]:-} ]]; then
+  installer=$(dirname -- "${BASH_SOURCE[0]}")/install.mjs
+  if [[ -f $installer ]]; then exec node "$installer" "${args[@]}"; fi
+fi
 if [[ $source_build == true && -f ${BASH_SOURCE[0]:-} ]]; then
   installer=$(dirname -- "${BASH_SOURCE[0]}")/install.mjs
   if [[ -f $installer ]]; then exec node "$installer" "${args[@]}" --source-build; fi
@@ -88,7 +114,7 @@ tag=$(head -n 1 "$stage/assets")
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo 'No compatible release.' >&2; exit 1; }
 base="https://github.com/$repo/releases/download/$tag"
 frontend="t3-usage-monitor-frontend-$tag-t3-$version.zip"
-if [[ $source_build == false && -n $version ]] && grep -Fxq "$frontend" "$stage/assets"; then
+if [[ -z $companion_action && $source_build == false && -n $version ]] && grep -Fxq "$frontend" "$stage/assets"; then
   name=$frontend
 else
   name="t3-usage-monitor-module-$tag.zip"
@@ -116,7 +142,7 @@ if ! awk '$0 ~ /^\/|[\\:]|(^|\/)\.\.(\/|$)/ {exit 1}' "$stage/paths" ||
 fi
 unzip -q "$stage/bundle.zip" -d "$stage/unpacked"
 if [[ $name != "$frontend" ]]; then
-  if [[ $source_build == true || -n $version ]]; then args+=(--source-build); fi
+  if [[ $source_build == true || ( -z $companion_action && -n $version ) ]]; then args+=(--source-build); fi
   node "$stage/unpacked/install.mjs" "${args[@]}"
   exit
 fi

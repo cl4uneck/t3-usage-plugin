@@ -1,4 +1,41 @@
-import {displayScript, projectObsSnapshot} from './obs.js'
+import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto'
+import {createServer} from 'node:http'
+import {createRequire} from 'node:module'
+import {mkdirSync} from 'node:fs'
+import {dirname} from 'node:path'
+import {displayCredential, displayMeasurements, displayScript, projectObsSnapshot} from './obs.js'
+
+// SQLite's rollback journal and exclusive writer lock serialize the complete
+// read/modify/write across processes and recover after a writer crashes.
+// Both machines must use the same file on a filesystem supporting file locks.
+export function createFileLeaseStore(filePath, {now = Date.now} = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim() || filePath === ':memory:')
+    throw new TypeError('Expected a lease file path')
+  const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite')
+  mkdirSync(dirname(filePath), {recursive:true, mode:0o700})
+  const instance = randomUUID()
+  function change(action, owner, ttlMs) {
+    if (action !== 'current' && (typeof owner !== 'string' || !owner.trim())) throw new TypeError('Missing lease owner')
+    if (['acquire', 'renew'].includes(action) && (!Number.isSafeInteger(ttlMs) || ttlMs < 1))
+      throw new RangeError('Invalid lease duration')
+    const db = new DatabaseSync(filePath)
+    try {
+      db.exec('PRAGMA busy_timeout=2000; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS lease(owner TEXT, instance TEXT, expiresAt INTEGER)')
+      const time = now()
+      const row = db.prepare('SELECT * FROM lease WHERE expiresAt > ?').get(time)
+      const mine = row?.owner === owner && row?.instance === instance
+      if (action === 'current') return row ? {owner:row.owner, expiresAt:row.expiresAt} : null
+      if (!mine && (row || action !== 'acquire')) return false
+      db.exec('DELETE FROM lease')
+      if (action !== 'release') db.prepare('INSERT INTO lease VALUES (?, ?, ?)').run(owner, instance, time + ttlMs)
+      db.exec('COMMIT')
+      return true
+    } finally { db.close() }
+  }
+  const acquire = (owner, ttlMs) => change('acquire', owner, ttlMs)
+  return {acquire, tryAcquire:acquire, renew:(owner, ttlMs) => change('renew', owner, ttlMs),
+    release:owner => change('release', owner), current:() => change('current')}
+}
 
 function timestamp(value) {
   return typeof value === 'string' ? Date.parse(value) : Number.isFinite(value) ? value : NaN
@@ -32,8 +69,10 @@ export function createKioskPayload(snapshot, {now = Date.now()} = {}) {
   const expires = timestamp(snapshot?.validUntil)
   const fresh = snapshot?.sourceState === 'fresh' && ageMs !== null && !unavailable(snapshot) &&
     (snapshot.validUntil == null || expires > now)
-  return {sourceState:fresh ? 'fresh' : 'cached-offline', ageMs, ...projectObsSnapshot(snapshot)}
+  return {...projectObsSnapshot(snapshot), sourceState:fresh ? 'fresh' : 'cached-offline', ageMs}
 }
+
+export const createPiKioskPayload = createKioskPayload
 
 // The owner supplies an approved adapter and a shared, atomic acquire-or-renew
 // operation. Adapters must honor AbortSignal, return a measured checkedAt with
@@ -165,9 +204,26 @@ article {padding:4vmin; background:#1c2839; border-radius:14px}
 strong {display:block; font-size:1.3em; text-transform:capitalize; margin-bottom:.5em}
 @media (orientation:portrait), (max-width:600px) {main {grid-template-columns:1fr}}
 </style><section class="${orientation}"><header>${name}<output aria-live="polite">CACHED (offline · —)</output></header>
-<main></main></section><script>
+<form hidden autocomplete="off"><input type="password" aria-label="Display token" required>
+<button>Connect</button></form><main></main></section><script>
 ${displayScript}
 const banner = document.querySelector('output')
+const form = document.querySelector('form')
+form.onsubmit = async event => {
+  event.preventDefault()
+  const token = form.querySelector('input').value.trim()
+  form.reset()
+  form.hidden = true
+  try {
+    const response = await fetch('${apiBase.replace(/\/$/, '')}/session', {method:'POST', mode:'same-origin',
+      redirect:'error', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})})
+    if (response.ok) {
+      revoked = false
+      return refresh()
+    }
+  } catch {}
+  form.hidden = false
+}
 let lastAge = null, receivedAt, revoked = false
 function show(state) {
   banner.dataset.state = state
@@ -185,6 +241,7 @@ async function refresh() {
     if (revoked || data.sourceState === 'revoked') {
       revoked = true
       panel.replaceChildren()
+      form.hidden = false
       return show('revoked')
     }
     draw(data)
@@ -198,4 +255,79 @@ async function refresh() {
 }
 refresh()
 </script></html>`
+}
+
+export function createPiKioskServer({getSnapshot, host = '127.0.0.1', port = 0, orientation = 'landscape',
+  token, allowedEnvironments = ['local'], now = Date.now} = {}) {
+  if (!['127.0.0.1', '::1'].includes(host)) throw new Error('Kiosk requires loopback')
+  if (typeof getSnapshot !== 'function' || typeof token !== 'string' || !token.trim() ||
+      !Array.isArray(allowedEnvironments) || !allowedEnvironments.length)
+    throw new Error('Expected a snapshot reader, display token and environment')
+  const html = renderPiKioskHtml({orientation})
+  const digest = value => createHash('sha256').update(value).digest()
+  const bearer = digest(token)
+  const cookie = randomBytes(32).toString('base64url')
+  const session = digest(cookie)
+  let origin, revoked = false, published, hasPublished = false
+  function revokeAll() {
+    revoked = true
+    published = null
+  }
+  function publish(snapshot) {
+    if (revoked) return false
+    hasPublished = arguments.length > 0
+    published = hasPublished ? structuredClone(snapshot) : null
+    return true
+  }
+  const server = createServer(async (req, res) => {
+    const reject = status => res.writeHead(status).end()
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    if (req.headersDistinct.host?.length !== 1 || 'http://' + req.headers.host !== origin ||
+        (req.headers.origin !== undefined && req.headers.origin !== origin)) return reject(403)
+    if (req.url.includes('?')) return reject(401)
+    if (req.url === '/' && req.method === 'GET') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; " +
+        "base-uri 'none'; form-action 'none'; script-src 'sha256-" +
+        digest(html.match(/<script>([\s\S]+)<\/script>/)[1]).toString('base64') + "'; style-src 'unsafe-inline'")
+      return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(html)
+    }
+    const login = req.url === '/session' && req.method === 'POST'
+    if (!login && (req.url !== '/snapshot' || req.method !== 'GET')) return reject(404)
+    const value = await displayCredential(req, 't3_um_pi_session')
+    if (revoked || !value || !timingSafeEqual(digest(value), login || req.headers.authorization ? bearer : session))
+      return reject(401)
+    if (login) {
+      res.setHeader('Set-Cookie', 't3_um_pi_session=' + cookie + '; HttpOnly; SameSite=Strict; Path=/snapshot')
+      return res.writeHead(204).end()
+    }
+    let payload
+    try {
+      const state = hasPublished ? published : await getSnapshot(allowedEnvironments[0])
+      const reading = displayMeasurements(state, allowedEnvironments)
+      payload = createPiKioskPayload(reading, {now:state?.now ?? now()})
+    } catch { payload = createPiKioskPayload(null) }
+    if (revoked) return reject(401)
+    const {sourceState, ageMs, providers} = payload
+    res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({sourceState, ageMs, providers}))
+  })
+  server.maxConnections = 32
+  return {
+    address:() => server.address(), publish, revokeAll,
+    async start() {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen({host, port}, () => { server.off('error', reject); resolve() })
+      })
+      const address = server.address()
+      origin = 'http://' + (host === '::1' ? '[::1]' : host) + ':' + address.port
+      return {...address, url:origin}
+    },
+    async close() {
+      revokeAll()
+      if (server.listening) await new Promise(resolve => { server.close(resolve); server.closeAllConnections() })
+    },
+  }
 }

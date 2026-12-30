@@ -296,3 +296,32 @@ test('typed arguments reject duplicates, unknown fields and malformed values', (
   for (const params of [{allowPaid:'false'}, {minRemainingPercent:NaN}, {minRemainingPercent:101}, {complexity:'max'}])
     denied(api.queryRecommendations(fixture(), {...advice, ...params}, full), 400)
 })
+
+test('alert and OBS projections share measured percentages without the display page limit', () => {
+  const data = fixture()
+  data.rows = [{instanceId:'injected', remaining:0}]
+  const account = data.accounts[1]
+  data.accounts = Array.from({length:105}, (_, i) => ({...account, account:'id' + i, instanceId:'instance' + i}))
+  for (const flags of [{hidden:true}, {status:'missing'}, {status:'disabled'}, {environment:'other'}])
+    data.accounts.push({...account, ...flags, account:'excluded'})
+  const rows = api.projectAlertRows(data, {now:data.now})
+  assert.equal(rows.length, 210)
+  assert.ok(rows.every(row => row.live && row.instanceId.startsWith('instance')))
+  assert.equal(rows.at(-2).remainingPercent, 60)
+  const display = api.querySnapshot(data, env, full)
+  assert.equal(display.data.quotas.length, 100)
+  assert.equal(rows[0].quality, display.data.quotas[0].quality)
+  const obs = api.projectObsSnapshot(data, {now:data.now})
+  assert.equal(obs.data.accounts.length, 105)
+  assert.equal(obs.data.quotas.length, 210)
+  assert.doesNotMatch(JSON.stringify(obs), /injected|excluded|instance|Lab/)
+  assert.deepEqual(api.projectObsSnapshot(data, {environment:'other'}).data.accounts, [])
+  assert.ok(api.projectAlertRows(data, {now:data.now + 120_000}).every(row => !row.live && row.quality === 'stale'))
+  assert.equal(api.projectObsSnapshot(data, {now:data.now + 120_000}).meta.freshness, 'stale')
+  assert.deepEqual(api.projectAlertRows({rows:data.rows}), [])
+  assert.deepEqual(api.projectAlertRows({...data, accounts:[{...account, groups:[null]}]}), [])
+})
+
+test('runtime MCP tools are an exact copy of the API contract', () => {
+  assert.deepEqual(readFileSync('core/mcp-tools.json'), readFileSync('docs/api/mcp-tools.json'))
+})

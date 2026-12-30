@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs'
 import {
   HISTORY_SCHEMA, DEFAULT_RETENTION_DAYS, historyStorageKey, createHistoryStore, pruneHistory,
   mergeHistoryBuckets, exportHistoryJson, restoreHistoryJson, exportHistoryCsv, queryHistory,
-  containsPiiOrPath, normalizeHistoryStore
+  containsPiiOrPath, normalizeHistoryStore, RETENTION_FOREVER, isForeverRetention, HISTORY_COMPACT_SCHEMA,
+  compactHistoryEntries, compactHistoryStore, encodeHistoryStore, decodeHistoryStore, estimateHistoryBytes, historyRangeStart
 } from '../src/historyStore.js'
 
 const now = Date.parse('2026-12-16T12:00:00Z') // Wednesday
@@ -13,6 +14,223 @@ const iso = time => new Date(time).toISOString()
 const bucket = (patch = {}) => ({provider:'codex',model:'m',day:'2026-12-16',uncachedInput:10,...patch})
 const hour = (time,patch) => bucket({day:iso(time).slice(0,10),hourStart:iso(time),...patch})
 const journal = (...buckets) => mergeHistoryBuckets(createHistoryStore(),buckets,{observedAt:now})
+
+const forever = () => createHistoryStore({retentionDays:null})
+const dateAgo = days => iso(now-days*dayMs).slice(0,10)
+const roundtrip = store => decodeHistoryStore(JSON.parse(JSON.stringify(encodeHistoryStore(store))))
+
+test('Forever keeps all years, rolls only expired days into the archive and honors finite retention again',()=>{
+  assert.equal(RETENTION_FOREVER,null)
+  assert.equal(createHistoryStore({retentionDays:'forever'}).retentionDays,null)
+  for (const v of [null,'forever']) assert.ok(isForeverRetention(v))
+  for (const v of [undefined,0,365,Infinity,'null']) assert.ok(!isForeverRetention(v))
+  const entries = [0,119,364,366,367,1800,3652].map(days => bucket({day:dateAgo(days),threadId:'t'+days}))
+  const store = mergeHistoryBuckets(forever(),entries,{observedAt:now})
+  assert.equal(store.retentionDays,null)
+  assert.equal(store.entries.filter(e=>e.granularity==='month').length,3)
+  assert.equal(historyRangeStart('all',dateAgo(0),store.entries),dateAgo(3652).slice(0,7)+'-01')
+  assert.equal(historyRangeStart('365d',dateAgo(0)),dateAgo(364))
+  assert.equal(queryHistory(store,{now,range:'all'}).totals.tokens,70)
+  // Calendar queries include the whole archive month intersecting the start.
+  assert.equal(queryHistory(store,{now,range:'365d'}).totals.tokens,50)
+  assert.equal(queryHistory(store,{now,range:'month'}).totals.tokens,10)
+  for (const range of ['all','365d']) assert.ok(queryHistory(store,{range,now}).series.every(v=>v.key.length===7))
+  assert.equal(queryHistory(pruneHistory(store,now,90),{range:'all',now}).totals.tokens,10)
+  assert.deepEqual(compactHistoryStore(store,now),store)
+  assert.deepEqual(roundtrip(store),store)
+  assert.deepEqual(mergeHistoryBuckets(store,entries,{observedAt:now}),store)
+  const later = compactHistoryStore(store,now+5*dayMs)
+  assert.equal(queryHistory(later,{now:now+5*dayMs,range:'all'}).totals.tokens,70)
+  assert.equal(queryHistory(later,{now:now+5*dayMs,range:'365d'}).totals.tokens,50)
+  assert.equal(queryHistory(compactHistoryStore(later,now+4000*dayMs),{now:now+4000*dayMs,range:'all'}).totals.tokens,70)
+})
+
+test('mid-month ranges deduplicate source UTC days even when local hours cross the month boundary',()=>{
+  const at = Date.parse('2025-12-31T23:00:00Z')
+  const reading = mergeHistoryBuckets(forever(),[hour(at)],{observedAt:at}).entries[0]
+  const archive = {...reading,day:'2025-12-01',hourStart:null,granularity:'month',archiveDays:2**30,uncachedInput:42}
+  const store = {...forever(),entries:[archive,reading]}
+  const options = {now,range:'365d',timeZone:'Asia/Tokyo'}
+  const result = queryHistory(store,options)
+  assert.equal(result.totals.tokens,42)
+  assert.deepEqual(result.series.map(row=>[row.key,row.tokens]),[['2025-12',42]])
+  archive.archiveDays = 1
+  assert.equal(queryHistory(store,options).totals.tokens,52)
+  assert.equal(queryHistory(store,{...options,now:at,range:'24h'}).totals.tokens,10)
+})
+
+test('archive restore sums disjoint days but keeps wider overlapping coverage, then newer observations',()=>{
+  const base = {...journal(bucket()).entries[0],day:'2024-01-01',granularity:'month',unpriced:false}
+  const archive = (archiveDays,observedAt,uncachedInput) => ({...forever(),entries:[
+    {...base,archiveDays,observedAt,uncachedInput,reportedCostUsd:uncachedInput/100}]})
+  function check(left,right,expected) {
+    for (const [current,incoming] of [[left,right],[right,left]]) {
+      const result = restoreHistoryJson(current,exportHistoryJson(incoming),{now})
+      assert.equal(result.ok,true)
+      assert.deepEqual(result.store.entries.map(e=>[e.archiveDays,e.uncachedInput,e.reportedCostUsd]),[expected])
+    }
+  }
+  const first = archive(0b0011,now-1,20)
+  check(first,archive(0b1100,now,30),[0b1111,50,0.5])
+  check(first,archive(0b0111,now-2,35),[0b0111,35,0.35])
+  check(first,archive(0b0011,now,25),[0b0011,25,0.25])
+  check(first,archive(0b1110,now-2,40),[0b1110,40,0.4])
+  check(first,archive(0b0110,now,22),[0b0110,22,0.22])
+})
+
+test('tier boundaries keep hot hours, authoritative days and partial daily subtotals distinct',()=>{
+  const h = 3600000
+  const readings = [0,24,47,48,49,50].map(n=>hour(now-n*h,{output:5,reasoningTokens:2,cacheRead:3,cacheWrite:1,
+    threadId:'t',costUsd:n===50?undefined:0.1,costSource:n===49?'reported':'estimated'}))
+  const store = mergeHistoryBuckets(forever(),readings,{observedAt:now})
+  assert.equal(store.entries.filter(e=>e.hourStart).length,4)
+  assert.equal(queryHistory(store,{now,range:'24h'}).totals.tokens,38)
+  const subtotal = store.entries.find(e=>!e.hourStart)
+  assert.equal(subtotal.threadId,'t')
+  assert.equal(subtotal.reportedCostUsd,0.1)
+  assert.equal(subtotal.estimatedCostUsd,null)
+  assert.equal(subtotal.unpriced,true)
+  assert.deepEqual(queryHistory(store,{now,range:'7d'}).totals,{
+    tokens:114,input:60,output:30,cache:24,reasoningInOutput:12,reportedCostUsd:0.1,estimatedCostUsd:0.4,
+    totalCostUsd:0.5,priced:true,unpriced:true,partialPrice:true})
+  assert.deepEqual(mergeHistoryBuckets(roundtrip(store),readings,{observedAt:now}),store)
+  const next = pruneHistory(roundtrip(store),now+3*h)
+  assert.equal(queryHistory(next,{now:now+3*h,range:'7d'}).totals.tokens,114)
+  const daily = bucket({day:dateAgo(2),model:'native',uncachedInput:999})
+  const replaced = mergeHistoryBuckets(next,[daily],{observedAt:now+3*h})
+  assert.equal(queryHistory(replaced,{now:now+3*h,range:'7d'}).totals.tokens,999+38)
+  const canonical = mergeHistoryBuckets(forever(),[{...daily,provider:'claude'},
+    hour(now-50*h,{provider:'claudeAgent'})],{observedAt:now})
+  assert.equal(canonical.entries.length,1)
+  assert.equal(canonical.entries[0].uncachedInput,999)
+})
+
+test('day and month rollups preserve dimensions, costs, unpriced coverage and historical provenance',()=>{
+  const base = journal(bucket({projectId:'p',accountId:'a',threadId:'today'})).entries[0]
+  const entries = [30,91,400,401].flatMap(n=>[
+    {...base,day:dateAgo(n),threadId:'a',reportedCostUsd:0.11,unpriced:false,observedAt:now-1},
+    {...base,day:dateAgo(n),threadId:'b',estimatedCostUsd:0.22,restored:true,freshness:'historical'},
+    {...base,day:dateAgo(n),threadId:'c',accountId:'other',projectId:'q'}])
+  const compact = compactHistoryEntries(entries,now)
+  assert.equal(compact.length,7)
+  assert.equal(compact.filter(e=>e.threadId).length,3)
+  const archived = compact.find(e=>e.granularity==='month'&&e.accountId==='a')
+  assert.deepEqual([archived.projectId,archived.threadId,archived.day,archived.observedAt,archived.restored,archived.freshness],
+    ['p',undefined,dateAgo(400).slice(0,7)+'-01',now,true,'historical'])
+  assert.deepEqual([archived.reportedCostUsd,archived.estimatedCostUsd,archived.unpriced],[0.22,0.44,true])
+  const other = compact.find(e=>e.granularity==='month'&&e.accountId==='other')
+  assert.deepEqual([other.reportedCostUsd,other.estimatedCostUsd],[null,null])
+  const store = {...forever(),entries:compact}
+  assert.deepEqual(roundtrip(store),store)
+  for (const groupBy of ['account','project','provider','model']) {
+    const options = {range:'all',now,groupBy}
+    assert.deepEqual(queryHistory(store,options),queryHistory({...store,entries},options))
+  }
+})
+
+test('replaying old thread snapshots and combining disjoint archive backups do not duplicate usage',()=>{
+  const readings = [91,400].flatMap(days=>['a','b'].map(threadId=>bucket({day:dateAgo(days),threadId})))
+  readings.push(hour(now-110*dayMs,{threadId:'x'}))
+  const store = mergeHistoryBuckets(forever(),readings,{observedAt:now})
+  const replay = mergeHistoryBuckets(roundtrip(store),readings,{observedAt:now+1})
+  const total = s => queryHistory(s,{range:'all',now}).totals.tokens
+  assert.equal(total(replay),50)
+  const older = mergeHistoryBuckets(forever(),[bucket({day:dateAgo(401)})],{observedAt:now})
+  const backup = exportHistoryJson(older)
+  const restored = restoreHistoryJson(replay,backup,{now}).store
+  assert.equal(total(restored),60)
+  assert.equal(total(restoreHistoryJson(restored,backup,{now}).store),60)
+  const duplicate = {...journal(bucket()).entries[0],day:dateAgo(401)}
+  assert.equal(total({...restored,entries:[...restored.entries,duplicate]}),60)
+})
+
+test('compact and portable backups retain exact costs, offsets, rates and reject unsafe or cross-environment data',()=>{
+  const at = now+321
+  const rate = {input:0.001,output:20}
+  const raw = journal(bucket({costRate:rate,costSource:'reported',costUsd:0.12345678912345678}),
+    bucket({model:'two',costRate:rate,costUsd:0}),hour(now-15*3600000,{day:dateAgo(0),costRate:0}))
+  raw.entries[0].observedAt = at
+  assert.deepEqual(decodeHistoryStore(JSON.parse(JSON.stringify(raw))),raw)
+  assert.deepEqual(roundtrip(raw),raw)
+  assert.equal(encodeHistoryStore(raw).c.length,2)
+  assert.equal(HISTORY_COMPACT_SCHEMA,2)
+  const store = mergeHistoryBuckets({...raw,retentionDays:null},[bucket({day:dateAgo(900)})],{observedAt:at})
+  const compact = encodeHistoryStore(store)
+  assert.equal(compact.v,2)
+  assert.equal(compact.r,null)
+  assert.equal(new Set(compact.d).size,compact.d.length)
+  assert.equal(JSON.parse(exportHistoryJson(raw)).schema,1)
+  assert.equal(JSON.parse(exportHistoryJson(store)).schema,2)
+  for (const [backup,source] of [[exportHistoryJson(raw),raw],[exportHistoryJson(store),store],[JSON.stringify(compact),store]]) {
+    const restored = restoreHistoryJson(forever(),backup,{now:at})
+    assert.ok(restored.ok)
+    assert.deepEqual(queryHistory(restored.store,{now:at,range:'all'}),queryHistory(source,{now:at,range:'all'}))
+    assert.ok(restored.store.entries.every(e=>e.restored&&e.freshness==='historical'))
+    assert.deepEqual(restoreHistoryJson(restored.store,backup,{now:at}),restored)
+    assert.equal(restoreHistoryJson(createHistoryStore({environmentId:'other'}),backup,{now:at}).error,'ENVIRONMENT_MISMATCH')
+  }
+  for (const invalid of [{d:['/home/private',...compact.d.slice(1)]},{c:[{input:1,email:'bad'}]},
+    {rows:[compact.rows[0],[]]},{rows:[[1,-3,...compact.rows[0].slice(2)]]}]) {
+    const result = restoreHistoryJson(store,JSON.stringify({...compact,...invalid}),{now:at})
+    assert.equal(result.ok,false)
+    assert.equal(result.store,store)
+  }
+})
+
+test('five years of multi-provider history fit in 100 KB and retain exact query totals',t=>{
+  const entries = []
+  let tokenCount = 0, reportedMicros = 0, estimatedMicros = 0
+  const start = Date.parse('2021-12-16T00:00:00Z')
+  for (let time=start;time<=now;time+=dayMs) {
+    const day = iso(time).slice(0,10)
+    const n = (time-start)/dayMs
+    // Eight hourly readings across two chats plus two per-chat daily snapshots from a second provider.
+    for (let i=0;i<10;i++) {
+      const hourly = i<8
+      const chat = i%2
+      const input = 500+(n*53+i*101)%5000, output = 150+(n*7+i*3)%800
+      const micros = input*3+output*12
+      const missing = (n+i)%61===0
+      const entry = {environmentId:'default',provider:hourly?'codex':'claude',model:(hourly?'gpt-':'sonnet-')+(n%2+1),
+        projectId:'project-'+(n%2),threadId:'thread-'+n+'-'+chat,accountId:hourly?'work':'personal',
+        day,hourStart:hourly?iso(time+(5+i)*3600000):null,uncachedInput:input,cacheRead:900,cacheWrite:50,
+        output,reasoningTokens:100,reasoningIncludedInOutput:true,observedAt:time+12*3600000,freshness:'observed',
+        reportedCostUsd:!missing&&hourly?micros/1e6:null,estimatedCostUsd:!missing&&!hourly?micros/1e6:null,unpriced:missing}
+      tokenCount += input+output+950
+      if (!missing && hourly) reportedMicros += micros
+      if (!missing && !hourly) estimatedMicros += micros
+      entries.push(entry)
+    }
+  }
+  const raw = {...forever(),entries,updatedAt:now}
+  const rawBytes = Buffer.byteLength(JSON.stringify(raw))
+  const store = compactHistoryStore(raw,now)
+  const stats = estimateHistoryBytes(store)
+  const encoded = JSON.stringify(encodeHistoryStore(store))
+  const saved = 100*(1-stats.bytes/rawBytes)
+  t.diagnostic(JSON.stringify({rawBytes,rawRows:entries.length,...stats,savedPercent:saved.toFixed(3)}))
+  assert.equal(stats.bytes,Buffer.byteLength(encoded))
+  assert.equal(stats.rawJsonBytes,Buffer.byteLength(JSON.stringify(store)))
+  assert.equal(stats.entries,stats.monthlyEntries+stats.dailyEntries+stats.hourlyEntries)
+  assert.ok(stats.bytes<100000 && saved>=85)
+  const totals = queryHistory(store,{range:'all',now}).totals
+  assert.deepEqual([totals.tokens,totals.reportedCostUsd,totals.estimatedCostUsd,totals.unpriced],
+    [tokenCount,reportedMicros/1e6,estimatedMicros/1e6,true])
+  const decoded = decodeHistoryStore(JSON.parse(encoded))
+  assert.deepEqual(decoded,store)
+  for (const range of ['24h','day','week','month','7d','30d','90d','365d','all']) {
+    const options = {range,now}
+    const report = queryHistory(store,options)
+    assert.deepEqual(queryHistory(decoded,options),report)
+    if (range === '365d') {
+      // The first month contributes archived subtotals plus in-range days. The
+      // unarchived part of the cutoff day still falls outside the 365-day range.
+      const days = compactHistoryEntries(entries,now,false).filter(e=>e.day >= '2025-12-17' ||
+        (e.day >= '2025-12-01' && (e.throughHour ?? Date.parse(e.day)) < now-365*dayMs))
+      assert.deepEqual(queryHistory({...raw,entries:days},{range:'all',now}).totals,report.totals,range)
+    } else assert.deepEqual(queryHistory(raw,options).totals,report.totals,range)
+  }
+})
 
 test('history core is independent of storage, rendering, networking and quota snapshots',()=>{
   const source = readFileSync(new URL('../src/historyStore.js',import.meta.url),'utf8')

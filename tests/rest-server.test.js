@@ -277,12 +277,17 @@ test('standalone page renders live data, clears on disconnect and stops retrying
   })
   const nodes = Object.fromEntries(['connect', 'state', 'rows', 'stop', 'environment', 'token'].map(id => [id, element()]))
   const urls = []
+  let cookie
   const document = {body:{dataset:{base:'/api/v1'}}, getElementById:id => nodes[id], createElement:element}
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], {
     document, window:{addEventListener() {}}, AbortController, TextDecoderStream, setTimeout, clearTimeout,
-    fetch:(path, options) => {
+    fetch:async (path, options) => {
       urls.push(path)
-      return fetch(url + path, options)
+      assert.equal(options.credentials, 'same-origin')
+      assert.ok(!path.includes(secret) && !options.headers.Authorization)
+      const response = await fetch(url + path, {...options, headers:{...options.headers, ...(cookie && {cookie})}})
+      if (path === '/popout/session') cookie = response.headers.get('set-cookie').split(';')[0]
+      return response
     }
   })
   t.after(() => nodes.stop.onclick())
@@ -290,7 +295,7 @@ test('standalone page renders live data, clears on disconnect and stops retrying
   nodes.environment.value = 'local'
   nodes.connect.onsubmit({preventDefault() {}})
   assert.equal(nodes.token.value, '')
-  await until(() => nodes.rows.children.length === 4 && urls.length === 2)
+  await until(() => nodes.rows.children.length === 4 && urls.length === 3)
   state.sequence++
   state.accounts[0].groups[0].windows[0].remaining = 12
   server.publishEvent({...state, kind:'changed'})
@@ -299,5 +304,41 @@ test('standalone page renders live data, clears on disconnect and stops retrying
   await until(() => nodes.rows.children.length === 0)
   await until(() => nodes.state.textContent.includes('revoked'))
   assert.equal(nodes.connect.hidden, false)
-  assert.deepEqual(urls, [snapshot, events, snapshot, snapshot].map(path => '/api/v1' + path))
+  assert.deepEqual(urls, ['/popout/session', ...[snapshot, events, snapshot, snapshot].map(path => '/api/v1' + path)])
+})
+
+test('display sessions are opt-in, scoped, redacted and expire with the grant', async t => {
+  const {url, server, token} = await setup(t, {enablePopoutView:true})
+  assert.deepEqual(server.getPopoutInfo(), {enabled:true, url:url + '/popout'})
+  assert.equal((await fetch(url + '/popout')).status, 200)
+  assert.equal((await fetch(url + '/popout?token=' + token)).status, 400)
+  const login = token => fetch(url + '/popout/session', {method:'POST', body:JSON.stringify({token})})
+  assert.equal((await login(token)).status, 403)
+  const grant = server.issueDisplayGrant({environment:'local', ttlMs:60_000})
+  const metadata = server.listGrants()
+  assert.ok(!JSON.stringify(metadata).includes(token) && !JSON.stringify(metadata).includes(grant.token))
+  assert.deepEqual(metadata[1].scopes, ['display:read'])
+  assert.equal(metadata[1].expiresAt - metadata[1].createdAt, 60_000)
+  metadata[1].scopes.push('quota:read')
+  const response = await login(grant.token)
+  assert.equal(response.status, 204)
+  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/)
+  const headers = {cookie:response.headers.get('set-cookie').split(';')[0]}
+  const read = path => fetch(url + '/api/v1' + path, {headers})
+  assert.equal((await read(snapshot)).status, 200)
+  assert.equal((await read('/snapshot?environment=other')).status, 403)
+  assert.equal((await read('/quotas?environment=local')).status, 403)
+  server.revokeToken(grant.tokenId)
+  assert.equal(server.listGrants()[1].revoked, true)
+  assert.equal((await read(snapshot)).status, 401)
+  const brief = server.issueDisplayGrant({ttlMs:10})
+  await delay(30)
+  assert.equal((await login(brief.token)).status, 401)
+  const {port} = server.address()
+  await server.close()
+  assert.deepEqual(server.getPopoutInfo(), {enabled:false, url:null})
+  const stable = createRestServer({port, getSnapshot:api.buildContractFixture})
+  t.after(() => stable.close())
+  assert.equal((await stable.start()).url, url)
+  assert.deepEqual(stable.getPopoutInfo(), {enabled:false, url:null})
 })
