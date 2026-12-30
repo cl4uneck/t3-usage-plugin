@@ -1,7 +1,7 @@
 ﻿import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
+import {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs'
 import {execFile, spawn, spawnSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {pathToFileURL} from 'node:url'
@@ -13,12 +13,9 @@ const root = resolve(import.meta.dirname, '..')
 const zip = join(root, 'artifacts', 't3-usage-monitor-companion.zip')
 
 function extract(dest) {
-  const quote = value => "'" + value.replaceAll("'", "''") + "'"
-  const [file, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      `Expand-Archive -LiteralPath ${quote(zip)} -DestinationPath ${quote(dest)} -Force`]]
-    : ['python3', ['-c', 'import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', zip, dest]]
-  const result = spawnSync(file, args, {encoding:'utf8', windowsHide:true})
+  const py = process.platform === 'win32' ? 'python' : 'python3'
+  const result = spawnSync(py, ['-c', 'import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', zip, dest],
+    {encoding:'utf8', windowsHide:true})
   assert.equal(result.status, 0, result.stderr)
 }
 
@@ -27,7 +24,7 @@ test('the extracted companion package runs standalone outside the repository', {
   const packaged = spawnSync(process.platform === 'win32' ? 'python' : 'python3',
     ['scripts/package.py', '--companion-only'], {cwd:root, windowsHide:true, encoding:'utf8', timeout:30_000})
   assert.equal(packaged.status, 0, packaged.stderr)
-  const base = mkdtempSync(join(tmpdir(), 'um-pkg-'))
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'um-pkg-')))
   assert.ok(!(base + sep).startsWith(root + sep))
   const pkg = join(base, 'pkg')
   const state = join(base, 'state')

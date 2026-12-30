@@ -1,5 +1,6 @@
 """Package the checked module, installers and standalone companion. Python 3.9+."""
 import argparse
+import os
 from shutil import copyfile, which
 import subprocess
 from zipfile import ZipFile, ZipInfo, ZIP_STORED
@@ -9,13 +10,19 @@ from verify_zip import FILES, MODULE, COMPANION_FILES, COMPANION, ROOT, manifest
 
 def package(path, files):
     # Fixed metadata and stored bytes keep the ZIP identical across OS and zlib versions.
-    with ZipFile(path, "w") as archive:
-        for name in files:
-            entry = ZipInfo(name)
-            entry.create_system = 3
-            entry.compress_type = ZIP_STORED
-            entry.external_attr = (0o100755 if name == "install.sh" else 0o100644) << 16
-            archive.writestr(entry, manifest() if name == "package.json" else (ROOT / name).read_bytes())
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with ZipFile(tmp, "w") as archive:
+            for name in files:
+                entry = ZipInfo(name)
+                entry.create_system = 3
+                entry.compress_type = ZIP_STORED
+                entry.external_attr = (0o100755 if name == "install.sh" else 0o100644) << 16
+                archive.writestr(entry, manifest() if name == "package.json" else (ROOT / name).read_bytes())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
     verify(path)
 
 

@@ -1,3 +1,4 @@
+import {realpathSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {homedir} from 'node:os'
@@ -432,7 +433,7 @@ async function main(args, env) {
   for (const [name, url] of Object.entries(urls)) console.log(name.toUpperCase() + ' ' + url)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2), process.env).catch(error => {
     console.error('Unable to complete the companion command. Check the settings and --help.')
     process.exitCode = error.code?.startsWith('ERR_PARSE_ARGS') ? 2 : 1

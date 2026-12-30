@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
@@ -396,4 +397,4 @@ async function main(args) {
   console.log(`${options.apply ? 'Applied' : 'Dry run'}: ${result.action}. Start a fresh session after a change.`)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2)).catch(error => { console.error(error.message === 'Invalid TOML configuration' ? 'Invalid TOML configuration.' : error.message.startsWith('Cannot modify') ? error.message : 'Registration failed; check arguments and configuration.'); process.exitCode = 1 })
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main(process.argv.slice(2)).catch(error => { console.error(error.message === 'Invalid TOML configuration' ? 'Invalid TOML configuration.' : error.message.startsWith('Cannot modify') ? error.message : 'Registration failed; check arguments and configuration.'); process.exitCode = 1 })

@@ -1,5 +1,5 @@
 import {EventEmitter} from 'node:events'
-import {readFileSync} from 'node:fs'
+import {readFileSync, realpathSync} from 'node:fs'
 import {createConnection} from 'node:net'
 import {isAbsolute} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -411,7 +411,7 @@ async function readIpc(path, token, signal, requested) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const permissions = cliPermissions(process.env)
   const {T3_UM_IPC_PATH:path, T3_UM_READ_TOKEN:token} = process.env
   const local = path && (process.platform === 'win32' ? /^\\\\\.\\pipe\\[^\\/]+$/i.test(path) : isAbsolute(path))
