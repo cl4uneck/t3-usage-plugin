@@ -137,3 +137,32 @@ test('account labels are neutral and localized at display time',()=>{
   assert.equal(windowLabel(weekly,'zh'),'7d')
   assert.equal(windowLabel({label:'custom'},'ru'),'custom')
 })
+
+
+test('compact bar retains only eligible stale weekly snapshots', async()=>{
+  const {deriveQuotas}=await import('../src/quotas.js')
+  const five={key:'quota-5h',label:'5h',used:20,reset:now+60*m}
+  const week={key:'quota-weekly',label:'7d',used:65,reset:now+7*1440*m}
+  const row=(windows,checked=now-9*60*m)=>({id:'one',name:'one',driver:'codex',status:'enabled',live:true,checked,groups:[{name:'pool',windows}]})
+  const bar=(r,used=false,lang='en')=>providerBarItems(deriveQuotas([r],now).rows,[],used,lang,now)[0]
+  for(const [lang,short,weekly] of [['en','5h','7d'],['ru','5\u0447','7\u0434']]) {
+    const item=bar(row([five,week]),false,lang)
+    assert.equal(item.stale,true); assert.deepEqual(item.windows,[])
+    assert.equal(item.worstRemaining,null)
+    assert.equal(item.staleFallback.unknownShort,short)
+    assert.deepEqual([item.staleFallback.weekly.shortLabel,item.staleFallback.weekly.remaining,item.staleFallback.weekly.value],[weekly,35,35])
+    assert.equal(bar(row([five,week]),true,lang).staleFallback.weekly.value,65)
+  }
+  const multi={...row([five,week]),driver:'antigravity',groups:[{name:'Gemini',windows:[five,week]},{name:'Claude / GPT',windows:[{...week,key:'3p-weekly',used:85}]}]}
+  assert.equal(bar(multi).staleFallback.weekly.group,'Claude / GPT')
+  assert.equal(bar(multi).staleFallback.weekly.remaining,15)
+  for(const w of [{...week,reset:now},{...week,freshnessReason:'expired-reset'},{...week,savedAt:now-10*60*m}]) {
+    const input=row([five,w])
+    if(w.freshnessReason) assert.equal(providerBarItems([{...input,asOf:now,groups:[{name:'pool',windows:[{...five,stale:true},{...w,stale:true}]}]}],[],false,'en',now)[0].staleFallback,null)
+    else assert.equal(bar(input).staleFallback,null)
+  }
+  const partial=bar(row([{...five,reset:now},week],now))
+  assert.equal(partial.stale,false); assert.equal(partial.unknownShort,'5h'); assert.deepEqual(partial.windows.map(w=>w.shortLabel),['7d']); assert.equal(partial.staleFallback,null)
+  const fresh=bar(row([five,week],now))
+  assert.equal(fresh.stale,false); assert.equal(fresh.unknownShort,null); assert.equal(fresh.staleFallback,null)
+})

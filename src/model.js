@@ -211,7 +211,7 @@ export function formatResetTime(resetMs, lang = 'en', now = Date.now()) {
   return day + ' ' + hm
 }
 
-export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 'en') {
+export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 'en', now) {
   const hidden = new Set((Array.isArray(hiddenDrivers) ? hiddenDrivers : []).map(canonicalDriver))
   const byDriver = new Map()
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -222,6 +222,8 @@ export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 
   }
   return [...byDriver].map(([driver, list]) => {
     const fresh = []
+    const staleWeekly = []
+    let staleShort = null
     let checked = null
     let incompleteWeekly = false
     for (const r of list) {
@@ -230,7 +232,18 @@ export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 
         if (!g) continue
         if (hasMissingExpectedWeekly(r,g)) incompleteWeekly=true
         for (const w of Array.isArray(g?.windows) ? g.windows : []) {
-          if (!w || w.stale || !Number.isFinite(w.used)) continue
+          if (!w) continue
+          if (isFiveHour(w)) staleShort = staleShort ?? shortWindowLabel(w, lang)
+          else if (isWeekly(w) && Number.isFinite(w.used) && !Number.isFinite(w.savedAt)) {
+            const at = Number.isFinite(now) ? now : (Number.isFinite(r.asOf) ? r.asOf : null)
+            const expired = w.freshnessReason === 'expired-reset' || (Number.isFinite(at) && Number.isFinite(w.reset) && w.reset <= at)
+            if (!expired) staleWeekly.push({
+              key: w.key, shortLabel: shortWindowLabel(w, lang), label: w.label, used: w.used,
+              remaining: 100 - w.used, stale: true, reset: w.reset, group: g.name, accountName: r.name,
+              value: used ? w.used : 100 - w.used, _w: w
+            })
+          }
+          if (w.stale || !Number.isFinite(w.used)) continue
           if (Number.isFinite(w.checked) && (checked === null || w.checked > checked)) checked = w.checked
           fresh.push({
             key: w.key, shortLabel: shortWindowLabel(w, lang), label: w.label, used: w.used,
@@ -242,6 +255,10 @@ export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 
     }
     const short = tightest(fresh.filter(x => isFiveHour(x._w)))
     const weekly = tightest(fresh.filter(x => !isFiveHour(x._w) && isWeekly(x._w)))
+    const unknownShort = !short ? staleShort : null
+    const lastWeeklyRaw = fresh.length === 0 ? tightest(staleWeekly) : null
+    const lastWeekly = lastWeeklyRaw ? (({ _w, ...x }) => x)(lastWeeklyRaw) : null
+    const staleFallback = lastWeekly ? {unknownShort: staleShort, weekly: lastWeekly} : null
     const picked = [short, weekly].filter(Boolean)
     if (picked.length < 2) {
       const others = fresh.filter(x => !picked.includes(x) && !isFiveHour(x._w) && !isWeekly(x._w))
@@ -255,7 +272,7 @@ export function providerBarItems(rows, hiddenDrivers = [], used = false, lang = 
     return {
       driver, name: driverName(driver), accountsCount: list.length, windows,
       worstRemaining: fresh.length ? Math.min(...fresh.map(x => x.remaining)) : null,
-      stale: fresh.length === 0, checked, incompleteWeekly
+      stale: fresh.length === 0, checked, incompleteWeekly, unknownShort, staleFallback
     }
   })
 }

@@ -290,3 +290,36 @@ test('Settings keeps Alerts separate from color thresholds and WIN-03 accepts on
   assert.deepEqual(normalizeCompanion({popoutMode:'win03',popoutUrl:good}),{popoutMode:'win03',popoutUrl:good})
   assert.deepEqual(normalizeCompanion({popoutMode:'other',popoutUrl:'http://127.0.0.1:1/popout?token=x'}),{popoutMode:'disabled',popoutUrl:''})
 })
+
+
+test('stale compact bar shows the saved weekly quota until its reset',async t=>{
+  const page=await fixture(t)
+  const staleBundle=buildSync({stdin:{resolveDir:process.cwd(),loader:'jsx',contents:`
+    import React from 'react';import {createRoot} from 'react-dom/client';
+    import {UsageMonitorOverlay} from './src/overlay.jsx';
+    createRoot(document.querySelector('#root')).render(<UsageMonitorOverlay environmentId="stale-qa"/>);
+  `},bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}}).outputFiles[0].text
+  await page.evaluate(()=>unmount())
+  const seed=async expired=>page.evaluate(expired=>{
+    const now=Date.now(),checked=now-9*60*60*1000
+    localStorage.setItem('t3-usage-monitor:tracking-v2-stale-qa',JSON.stringify({schema:2,environmentId:'stale-qa',snapshots:[{
+      id:'one',driver:'codex',environmentId:'stale-qa',checked,expires:now+86400000,status:'enabled',
+      groups:[{name:'Codex',windows:[{key:'5h',label:'5h',used:20,reset:now+3600000},
+        {key:'7d',label:'7d',used:35,reset:expired?now-1000:now+86400000}]}]
+    }]}))
+  },expired)
+  await seed(false)
+  await page.addScriptTag({content:staleBundle})
+  const chip=page.locator('.tm-docked .tm-chip').first()
+  await chip.getByText('?5h',{exact:true}).waitFor()
+  assert.match(await chip.innerText(),/7d 65%/)
+  assert.doesNotMatch(await chip.innerText(),/Stale 9h ago/)
+  assert.match(await chip.getAttribute('aria-label'),/Stale \u00b7 9h ago/)
+  assert.match(await chip.getAttribute('aria-label'),/7d/)
+  await seed(true)
+  await page.reload()
+  await page.addStyleTag({path:'src/styles.css'})
+  await page.addScriptTag({content:staleBundle})
+  await page.locator('.tm-docked .tm-chip .tm-stale-badge').waitFor()
+  assert.match(await page.locator('.tm-docked .tm-chip').first().innerText(),/Stale 9h ago/)
+})

@@ -216,7 +216,8 @@ function Bar({rows,items,maxVisible,now,lang,colorThresholds,context,tokenTitle,
   const overflow=items.length-maxVisible
   function tooltip(item) {
     const names=rows.filter(r=>r.driver===item.driver).map(r=>r.name)
-    return [item.name+' · '+names.join(', '),...item.windows.map(w=>
+    const tipWindows=item.windows.length?item.windows:item.staleFallback?.weekly?[item.staleFallback.weekly]:[]
+    return [item.name+' · '+names.join(', '),...tipWindows.map(w=>
       w.accountName+' · '+w.group+' · '+w.shortLabel+' · '+t.remaining+' '+pct(w.remaining)+' · '+t.used+' '+pct(w.used)+
       '\n'+t.resetAt+': '+(Number.isFinite(w.reset)?formatResetTime(w.reset,lang,now)+' ('+countdown(w.reset-now,lang)+')':lang==='ru'?'Неизвестно':lang==='zh'?'未知':'Unknown')
     ),item.stale?t.statusStale+' · '+formatAge(Number.isFinite(item.checked)?now-item.checked:null,lang):'',item.incompleteWeekly?t.missingWeekly:''].filter(Boolean).join('\n')
@@ -225,9 +226,12 @@ function Bar({rows,items,maxVisible,now,lang,colorThresholds,context,tokenTitle,
     {items.slice(0,maxVisible).map(item=><button className="tm-chip" key={item.driver} title={tooltip(item)}
       aria-label={tooltip(item)} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>
       <ProviderIcon driver={item.driver} size={14}/>
-      {item.stale?<span className="tm-stale-badge">{t.statusStale} {Number.isFinite(item.checked)&&formatAge(now-item.checked,lang)}</span>
-        :item.windows.map(w=><strong key={w.key} className={tone(w.remaining,colorThresholds)}>{w.shortLabel} {pct(w.value)}</strong>)}
-      {item.incompleteWeekly&&<span className="tm-missing-week" title={t.missingWeekly}>7d ?</span>}
+      {item.stale&&item.staleFallback?.weekly?<>
+        {item.staleFallback.unknownShort&&<strong className="stale">?{item.staleFallback.unknownShort}</strong>}
+        <strong className={item.staleFallback.unknownShort?tone(item.staleFallback.weekly.remaining,colorThresholds):'stale'}>{item.staleFallback.weekly.shortLabel} {pct(item.staleFallback.weekly.value)}</strong>
+      </>:item.stale?<span className="tm-stale-badge">{t.statusStale} {Number.isFinite(item.checked)&&formatAge(now-item.checked,lang)}</span>
+        :<>{item.unknownShort&&<strong className="stale">?{item.unknownShort}</strong>}{item.windows.map(w=><strong key={w.key} className={tone(w.remaining,colorThresholds)}>{w.shortLabel} {pct(w.value)}</strong>)}</>}
+      {item.incompleteWeekly&&!item.staleFallback?.weekly&&<span className="tm-missing-week" title={t.missingWeekly}>7d ?</span>}
     </button>)}
     {!items.length&&<button className="tm-chip" onClick={e=>{e.stopPropagation();if(!dragMode)show()}}><Activity size={14}/>{t.tabs.quotas}</button>}
     {overflow>0&&<button className="tm-more" aria-label={t.tabs.providers+' +'+overflow} onClick={e=>{e.stopPropagation();if(!dragMode)show()}}>+{overflow}</button>}
@@ -528,7 +532,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
   const remaining=room-visibleUpdates.length*updateWidth
   const showContext=context!==null&&remaining>=chipWidth+contextWidth
   const capacity=Math.max(1,Math.floor((remaining-(showContext?contextWidth:0))/chipWidth))
-  const bar=<Bar items={providerBarItems(available,hiddenDrivers,isUsed,lang)} rows={available}
+  const bar=<Bar items={providerBarItems(available,hiddenDrivers,isUsed,lang,now)} rows={available}
     maxVisible={Math.min(maxVisible,capacity)} context={showContext?context:null} updates={visibleUpdates}
     {...{now,lang,isUsed,colorThresholds,tokenTitle,compact,dragMode,openBtnRef,show}}/>
   return <div ref={shell} lang={lang} className={shellClass} style={shellStyle}>

@@ -6,6 +6,17 @@
 Install or update T3 Usage Monitor from https://github.com/cl4uneck/t3-usage-plugin. Follow the repository installation instructions for my operating system, verify the downloaded release checksum, and tell me how to select the resulting frontend in T3 Code. Ask before making changes outside the installation.
 ```
 
+## [1.3.1]
+
+### Changed
+
+- Compact usage bar chips now show `?5h` (or localized `?5ч`) alongside the last saved non-expired weekly quota instead of replacing the chip with `Stale <age>` after T3 Code restarts or provider readings age past 30 minutes.
+- Tooltips retain the saved weekly details together with the stale age indicator; providers whose weekly window has expired, was carried from an older partial reply, or is unavailable still fall back to `Stale <age>`.
+
+### Verification
+
+- Windows automated checks passed: 327/327 tests, plus build, packaging, contract, privacy, and version checks.
+
 ## [1.3.0]
 
 ### Added
