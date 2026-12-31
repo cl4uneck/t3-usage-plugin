@@ -16,7 +16,7 @@ import {Report} from './Report.jsx'
 import {SecondaryWindow,openCompanionPopout} from './popout.jsx'
 import {TABS,normalizeLayout,applyPreset,orderDepletionFirst,activeSubscriptions} from './grid.js'
 import {createDiagnostics,recordDiagnostic,clearDiagnostics} from './diagnostics.js'
-import {buildRunTree} from './runs.js'
+import {buildRunTree,buildLineageTree} from './runs.js'
 import {ProviderIcon} from './ProviderIcon.jsx'
 import {Settings,Visibility} from './Settings.jsx'
 import {DEFAULT_PREFS} from './host'
@@ -264,7 +264,7 @@ function Depletion({rows,now,lang}) {
   </>
 }
 
-function Dashboard({layout,rows,now,lang,overview,context,tokenSummary,runEvents,childrenCount,historyProps,setTab}) {
+function Dashboard({layout,rows,now,lang,overview,context,tokenSummary,runEvents,childrenCount,lineageAgents,historyProps,setTab}) {
   const t=tr(lang)
   const ordered=useMemo(()=>orderDepletionFirst(rows),[rows])
   const widgets=layout.filter(item=>item.visible)
@@ -285,6 +285,15 @@ function Dashboard({layout,rows,now,lang,overview,context,tokenSummary,runEvents
       }
       case 'agents-summary':{
         const tree=buildRunTree(runEvents??[])
+        if(!tree.roots.length&&!tree.orphans.length) {
+          const lineage=buildLineageTree(lineageAgents??[],now)
+          if(lineage.total>0) {
+            const words=lang==='ru'?['активно','готово']:lang==='zh'?['运行','完成']:['active','done']
+            const models=lineage.models.slice(0,2).map(m=>m.model).join(', ')
+            return <><button onClick={()=>setTab('agents')}><strong>{t.tabAgents} · {lineage.total}</strong></button>
+              <p>{[lineage.active+' '+words[0],lineage.completed+' '+words[1],models].filter(Boolean).join(' · ')}</p></>
+          }
+        }
         return <><button onClick={()=>setTab('agents')}><strong>{t.tabAgents} · {childrenCount??tree.roots.length}</strong></button>
           <p>{tree.roots.length||tree.orphans.length?t.totalTokens+' · '+tree.totalTokens.toLocaleString(lang):t.noData}</p></>
       }
@@ -503,7 +512,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
         {refreshError&&<p role="alert">{local('Не удалось обновить данные','Refresh failed','刷新失败')}</p>}
         {!!enabled.length&&<Visibility drivers={[...new Set(enabled.map(canonicalDriver))]} prefs={mergedPrefs} {...{setPrefs,lang}}/>}
         <Dashboard rows={selected} {...{layout,now,lang,context,tokenSummary,historyProps,setTab}}
-          runEvents={subscriptions.has('agents')?runEvents:undefined} childrenCount={data.childrenCount}
+          runEvents={subscriptions.has('agents')?runEvents:undefined} childrenCount={data.childrenCount} lineageAgents={data.lineageAgents}
           overview={{used:isUsed,allHidden:rows.length>0&&available.length===0,colorThresholds,
             currentDriver:rows.find(r=>r.id===activeAccountId)?.driver,currentModel:data.model,compatibleModels:data.compatibleModels}}/>
       </>}
@@ -511,7 +520,7 @@ export function Monitor({data,now,HistoryView=History,HistorySource,example=fals
         {...{now,lang,activeAccountId,hiddenAccounts,hiddenGroups,favoriteAccounts,onRemoveAccount}}
         onToggleAccount={togglePref('hiddenAccounts')} onToggleGroup={togglePref('hiddenGroups')} onToggleFavorite={togglePref('favoriteAccounts')}/>}
       {tab==='history'&&<HistoryView {...historyProps} onRangeChange={setRange}/>}
-      {tab==='agents'&&<Agents agents={data.agents} childrenCount={data.childrenCount} {...{lang,runEvents}} demo={example}/>}
+      {tab==='agents'&&<Agents agents={data.agents} lineageAgents={data.lineageAgents} childrenCount={data.childrenCount} {...{lang,runEvents,now}} demo={example}/>}
       {tab==='report'&&<Report rows={available} {...historyProps} contextWindow={ctx} {...{diagnostics,colorThresholds}}
         onClearDiagnostics={()=>setDiagnostics(clearDiagnostics)}/>}
     </main>

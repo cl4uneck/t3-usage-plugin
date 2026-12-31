@@ -136,3 +136,53 @@ export function buildRunTree(events=[]) {
   return {roots,orphans,totalTokens,totalCostUsd,unknownShareTokens,unknownShareCostUsd,
     coverage:totalTokens?known/totalTokens:0}
 }
+
+export function buildLineageTree(items=[],now=Date.now()) {
+  const nodes=new Map(), roots=[]
+  const timestamp=v=>Number.isFinite(v)?v:typeof v==='string'&&v.trim()?((n)=>Number.isFinite(n)?n:null)(Date.parse(v)):null
+  for(const item of Array.isArray(items)?items:[]) {
+    if(!item||typeof item!=='object'||!validId(item.id)||nodes.has(item.id)) continue
+    const raw=typeof item.status==='string'?item.status.toLowerCase():''
+    const status=({starting:'running',preparing:'running',running:'running',waiting:'waiting',pending:'pending',failed:'failed',error:'failed',cancelled:'cancelled',interrupted:'cancelled'})[raw]||'completed'
+    const active=['running','waiting','pending'].includes(status)
+    const startedAt=timestamp(item.startedAt),completedAt=timestamp(item.completedAt),updatedAt=timestamp(item.updatedAt)
+    const elapsedMs=Number.isFinite(item.durationMs)&&item.durationMs>=0?item.durationMs:
+      active&&startedAt!==null?Math.max(0,now-startedAt):
+      startedAt!==null&&completedAt!==null&&completedAt>=startedAt?completedAt-startedAt:
+      startedAt!==null&&updatedAt!==null&&updatedAt>=startedAt?updatedAt-startedAt:null
+    nodes.set(item.id,{...item,status,active,isActive:active,startedAt,completedAt,updatedAt,elapsedMs,children:[]})
+  }
+  // Identify all cycle members without recursion; detach each member, keeping its other descendants.
+  const cyclic=new Set(),done=new Set()
+  for(const node of nodes.values()) {
+    const path=[],positions=new Map(); let current=node
+    while(current&&!done.has(current.id)&&!positions.has(current.id)) {
+      positions.set(current.id,path.length); path.push(current)
+      current=current.parentId===current.id?null:nodes.get(current.parentId)
+    }
+    if(current&&positions.has(current.id)) for(const n of path.slice(positions.get(current.id))) cyclic.add(n.id)
+    for(const n of path) done.add(n.id)
+  }
+  for(const node of nodes.values()) {
+    const parent=node.parentId!==node.id&&!cyclic.has(node.id)?nodes.get(node.parentId):null
+    ;(parent?parent.children:roots).push(node)
+  }
+  const compare=(a,b)=>Number(b.active)-Number(a.active)||
+    (b.completedAt??b.updatedAt??b.startedAt??0)-(a.completedAt??a.updatedAt??a.startedAt??0)||
+    String(a.title||a.id).localeCompare(String(b.title||b.id))||String(a.id).localeCompare(String(b.id))
+  roots.sort(compare); for(const node of nodes.values()) node.children.sort(compare)
+  let active=0,completed=0,failed=0,cancelled=0,totalElapsedMs=null,totalTokens=null
+  const models=new Map()
+  for(const node of nodes.values()) {
+    if(node.active) active++; else if(node.status==='failed') failed++; else if(node.status==='cancelled') cancelled++; else completed++
+    if(Number.isFinite(node.elapsedMs)) totalElapsedMs=(totalElapsedMs??0)+node.elapsedMs
+    if(Number.isFinite(node.tokens)&&node.tokens>0) totalTokens=(totalTokens??0)+node.tokens
+    if(typeof node.model==='string'&&node.model.trim()) {
+      const model=node.model.trim(),driver=node.driver||'',key=JSON.stringify([model,driver])
+      if(!models.has(key)) models.set(key,{model,driver,count:0})
+      models.get(key).count++
+    }
+  }
+  return {roots,total:nodes.size,active,completed,failed,cancelled,totalElapsedMs,totalTokens,
+    models:[...models.values()].sort((a,b)=>b.count-a.count||a.model.localeCompare(b.model)||String(a.driver).localeCompare(String(b.driver)))}
+}

@@ -62,7 +62,7 @@ function HistorySource(props) {
 }
 
 const Live=memo(function Live({environmentId,providersByEnvironment,providers,model,providerInstanceId,
-  childrenCount,usedTokens,maxTokens,usedPercentage,useUsageView,builtForT3Version,runningT3Version,currentVersion,
+  childrenCount,lineageAgents,usedTokens,maxTokens,usedPercentage,useUsageView,builtForT3Version,runningT3Version,currentVersion,
   onRefreshUsage,runEvents,activeAccountId,compatibleModels}) {
   const [range,setRange]=useState('24h')
   const [prefs,setPrefs]=useProfilePrefs()
@@ -79,7 +79,7 @@ const Live=memo(function Live({environmentId,providersByEnvironment,providers,mo
   const capabilities=detectCapabilities({hasProvidersMap:typeof providersByEnvironment?.get==='function',
     hasUsageView:typeof useUsageView==='function',hasRefreshRpc:canRefresh,
     hasSecondaryWindow:prefs.enableSecondaryWindow&&detectPopoutSupport().supported,builtForT3Version,runningT3Version})
-  const data={tracked,sourceScope,model,compatibleModels,providerInstanceId,childrenCount,context:{usedTokens,maxTokens,usedPercentage}}
+  const data={tracked,sourceScope,model,compatibleModels,providerInstanceId,childrenCount,lineageAgents,context:{usedTokens,maxTokens,usedPercentage}}
   return <div className={'t3-monitor tm-overlay tm-size-'+prefs.size+' tm-'+theme}>
     <Monitor inHost now={observedNow} HistorySource={HistorySource} onRefresh={refresh}
       onRemoveAccount={removeAccount} onClearStorageHealth={clearStorageHealth}
@@ -97,6 +97,7 @@ export function UsageMonitorOverlay({
   compatibleModels=null,
   embedded=false,
   childrenCount=null,
+  lineageAgents=null,
   contextWindow=null,
   providersByEnvironment=null,
   providers=null,
@@ -109,7 +110,7 @@ export function UsageMonitorOverlay({
 }) {
   if(embedded) return null
   return <Live key={environmentId}
-    {...{environmentId,providerInstanceId,activeAccountId,model,compatibleModels,childrenCount,providersByEnvironment,providers,
+    {...{environmentId,providerInstanceId,activeAccountId,model,compatibleModels,childrenCount,lineageAgents,providersByEnvironment,providers,
       useUsageView,onRefreshUsage,runEvents,builtForT3Version,runningT3Version,currentVersion}}
     usedTokens={contextWindow?.usedTokens??contextWindow?.tokensUsed}
     maxTokens={contextWindow?.maxTokens??contextWindow?.contextWindow??contextWindow?.totalTokens}

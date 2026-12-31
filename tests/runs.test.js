@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {buildRunTree,computeAttemptStreamMetrics} from '../src/runs.js'
+import {buildRunTree,buildLineageTree,computeAttemptStreamMetrics} from '../src/runs.js'
 
 const events=[
   {eventId:1,runId:'A',parentRunId:'root',kind:'delta',tokens:250,costUsd:2.5},
@@ -109,4 +109,29 @@ test('batch, single fragments, invalid clocks and missing durations do not inven
     assert.equal(result.outputTps,null)
     assert.equal(result.ttftMs,null)
   }
+})
+
+
+test('lineage deduplicates, nests, normalizes, sorts and totals',()=>{
+  const tree=buildLineageTree([null,{}, {id:' ',status:'running'},
+    {id:'root',title:'Root',status:'idle',startedAt:1000,completedAt:5000,model:'m',driver:'codex'},
+    {id:'root',status:'failed'}, {id:'child',parentId:'root',title:'Child',status:'starting',startedAt:8000,model:'m',driver:'codex',tokens:12},
+    {id:'new',status:'waiting',startedAt:9000,model:'n',durationMs:500,tokens:0},
+    {id:'old',status:'pending',startedAt:6000}, {id:'failed',status:'error',startedAt:1000,updatedAt:2000},
+    {id:'cancelled',status:'interrupted'}, {id:'unknown',status:'other'}],10000)
+  assert.deepEqual([tree.total,tree.active,tree.completed,tree.failed,tree.cancelled],[7,3,2,1,1])
+  assert.deepEqual(tree.roots.slice(0,2).map(n=>n.id),['new','old'])
+  assert.equal(tree.roots.find(n=>n.id==='root').children[0].elapsedMs,2000)
+  assert.equal(tree.roots.find(n=>n.id==='root').elapsedMs,4000)
+  assert.equal(tree.roots[0].elapsedMs,500)
+  assert.equal(tree.totalElapsedMs,11500)
+  assert.equal(tree.totalTokens,12)
+  assert.deepEqual(tree.models,[{model:'m',driver:'codex',count:2},{model:'n',driver:'',count:1}])
+  assert.equal(buildLineageTree([{id:'a',tokens:0}]).totalTokens,null)
+  assert.equal(buildLineageTree([{id:'a',startedAt:null}]).totalElapsedMs,null)
+})
+test('lineage detaches cycle members while preserving descendants',()=>{
+  const tree=buildLineageTree([{id:'a',parentId:'b'},{id:'b',parentId:'a'}, {id:'c',parentId:'a'}, {id:'self',parentId:'self'}])
+  assert.deepEqual(tree.roots.map(n=>n.id),['a','b','self'])
+  assert.equal(tree.roots[0].children[0].id,'c')
 })

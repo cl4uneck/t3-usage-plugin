@@ -20,13 +20,16 @@ index c2dc3f3c..5cc5f7a4 100644
 +            />
            </header>
          )}
-@@ -5040,6 +5045,17 @@ export default function ChatView(props: ChatViewProps) {
+@@ -5040,6 +5045,20 @@ export default function ChatView(props: ChatViewProps) {
        {embedded || backgroundThread || poppedOut ? null : (
          <ThreadHandoffFollower shell={activeThreadShell} />
        )}
 +      {backgroundThread ? null : (
 +        <UsageMonitorMount
 +          environmentId={environmentId}
++          threadId={activeThreadId}
++          subagentShells={childSubagentShells}
++          projectedSubagents={projectedSubagents}
 +          providerInstanceId={activeProviderInstanceId}
 +          model={activeUsageModel}
 +          embedded={embedded}
@@ -43,8 +46,9 @@ new file mode 100644
 index 00000000..bc159677
 --- /dev/null
 +++ b/apps/web/src/components/usage-monitor/UsageMonitorMount.tsx
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,113 @@
 +import { type ComponentProps, useEffect, useMemo, useState } from "react";
++import * as DateTime from "effect/DateTime";
 +import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 +import { useEnvironmentProviders } from "../../state/environments";
 +import { useUsage } from "../../state/usage";
@@ -52,11 +56,64 @@ index 00000000..bc159677
 +import { UsageMonitorOverlay } from "./usage-monitor.mjs";
 +
 +const builtForT3Version = import.meta.env.APP_VERSION ?? null;
++interface SubagentShellLike {
++  readonly id: string; readonly title: string; readonly providerInstanceId: string;
++  readonly modelSelection: { readonly model: string }; readonly lineage: { readonly parentThreadId: string | null };
++  readonly status: string; readonly activityRunStatus?: string | null; readonly lastError?: string | null;
++  readonly createdAt: unknown; readonly updatedAt: unknown; readonly latestRunStartedAt?: unknown;
++  readonly latestRunCompletedAt?: unknown; readonly activityRunStartedAt?: unknown;
++}
++interface ProjectedSubagentLike {
++  readonly id: string; readonly parentNodeId: string; readonly childThreadId: string | null;
++  readonly title: string | null; readonly driver: string; readonly providerInstanceId: string;
++  readonly model: string | null; readonly executedModel?: string; readonly origin: string; readonly status: string;
++  readonly parked?: boolean; readonly startedAt: unknown; readonly completedAt: unknown; readonly updatedAt: unknown;
++  readonly workflow?: { readonly totalTokens?: number; readonly toolCalls?: number; readonly durationMs?: number };
++  readonly remoteChild?: { readonly title?: string };
++}
 +type Props = Omit<ComponentProps<typeof UsageMonitorOverlay>,
-+  "providersByEnvironment" | "useUsageView" | "onRefreshUsage" | "builtForT3Version" | "runningT3Version">;
++  "providersByEnvironment" | "useUsageView" | "onRefreshUsage" | "builtForT3Version" | "runningT3Version" | "lineageAgents"> & {
++  readonly threadId: string | null;
++  readonly subagentShells: ReadonlyArray<SubagentShellLike>;
++  readonly projectedSubagents: ReadonlyArray<ProjectedSubagentLike>;
++};
++const epoch = (value: unknown): number | string | null => DateTime.isDateTime(value)
++  ? DateTime.toEpochMillis(value) : typeof value === "number" || typeof value === "string" ? value : null;
 +
 +export function UsageMonitorMount(props: Props) {
++  const { threadId, subagentShells, projectedSubagents, ...overlayProps } = props;
 +  const providersByEnvironment = useEnvironmentProviders();
++  const lineageAgents = useMemo(() => {
++    const shellIds = new Set(subagentShells.map((shell) => shell.id));
++    const projectedByChild = new Map(projectedSubagents.filter((item) => item.childThreadId)
++      .map((item) => [item.childThreadId, item]));
++    const projectedIds = new Map(projectedSubagents.map((item) => [item.id, item.childThreadId ?? item.id]));
++    const provider = (id: string) => {
++      const local = props.environmentId ? providersByEnvironment.get(props.environmentId as EnvironmentId) : undefined;
++      return local?.find((entry) => entry.instanceId === id) ??
++        Array.from(providersByEnvironment.values()).flat().find((entry) => entry.instanceId === id);
++    };
++    const shells = subagentShells.map((shell) => {
++      const projected = projectedByChild.get(shell.id), source = provider(shell.providerInstanceId);
++      return { id: shell.id, parentId: shell.lineage.parentThreadId === threadId ? null : shell.lineage.parentThreadId,
++        title: shell.title, driver: source?.driver ?? projected?.driver, providerName: source?.displayName,
++        model: projected?.executedModel ?? projected?.model ?? shell.modelSelection.model,
++        origin: projected?.origin, status: shell.activityRunStatus != null ? shell.activityRunStatus : projected?.status === "idle" && projected?.parked ? "waiting" : projected?.status ?? shell.status,
++        startedAt: epoch(shell.activityRunStatus != null ? shell.activityRunStartedAt ?? shell.latestRunStartedAt ?? projected?.startedAt ?? shell.createdAt : projected?.startedAt ?? shell.latestRunStartedAt ?? shell.createdAt),
++        completedAt: shell.activityRunStatus != null ? null : epoch(projected?.completedAt ?? shell.latestRunCompletedAt), updatedAt: epoch(projected?.updatedAt ?? shell.updatedAt),
++        durationMs: projected?.workflow?.durationMs, tokens: projected?.workflow?.totalTokens,
++        toolCalls: projected?.workflow?.toolCalls, error: shell.lastError };
++    });
++    const remote = projectedSubagents.filter((item) => !item.childThreadId || !shellIds.has(item.childThreadId)).map((item) => {
++      const source = provider(item.providerInstanceId);
++      return { id: item.childThreadId ?? item.id, parentId: projectedIds.get(item.parentNodeId) ?? null,
++        title: item.title || item.remoteChild?.title || null, driver: item.driver || source?.driver, providerName: source?.displayName,
++        model: item.executedModel ?? item.model, origin: item.origin, status: item.status === "idle" && item.parked ? "waiting" : item.status,
++        startedAt: epoch(item.startedAt), completedAt: epoch(item.completedAt), updatedAt: epoch(item.updatedAt),
++        durationMs: item.workflow?.durationMs, tokens: item.workflow?.totalTokens, toolCalls: item.workflow?.toolCalls };
++    });
++    return [...shells, ...remote];
++  }, [subagentShells, projectedSubagents, threadId, props.environmentId, providersByEnvironment]);
 +  const selected = useMemo(() => new Set<EnvironmentId>(
 +    props.environmentId ? [props.environmentId as EnvironmentId] : [],
 +  ), [props.environmentId]);
@@ -92,7 +149,9 @@ index 00000000..bc159677
 +
 +  return (
 +    <UsageMonitorOverlay
-+      {...props}
++      {...overlayProps}
++      lineageAgents={lineageAgents}
++      childrenCount={lineageAgents.length || props.childrenCount}
 +      providersByEnvironment={providersByEnvironment}
 +      useUsageView={useUsage}
 +      onRefreshUsage={props.environmentId ? usage.refresh : undefined}
@@ -106,7 +165,7 @@ new file mode 100644
 index 00000000..f2ffa67f
 --- /dev/null
 +++ b/apps/web/src/components/usage-monitor/usage-monitor.d.ts
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,27 @@
 +declare module "*/usage-monitor.mjs" {
 +  export interface UsageMonitorOverlayProps {
 +    environmentId: string | null;
@@ -117,6 +176,7 @@ index 00000000..f2ffa67f
 +    poppedOut?: boolean;
 +    childrenCount?: number | null;
 +    runEvents?: unknown[];
++    lineageAgents?: ReadonlyArray<Record<string, unknown>> | null;
 +    contextWindow?: {
 +      usedTokens?: number | null;
 +      maxTokens?: number | null;

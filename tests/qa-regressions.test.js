@@ -11,6 +11,10 @@ import {createHistoryStore,mergeHistoryBuckets,historyStorageKey} from './src/hi
 import {setStored} from './src/storage.js';
 localStorage.setItem('t3-usage-monitor:prefs-v2',JSON.stringify({lang:'en',checkUpdates:false}));
 const root=createRoot(document.querySelector('#root'));
+window.lineageFixture=()=>root.render(<UsageMonitorOverlay environmentId="lineage-qa" lineageAgents={[
+  {id:'parent',title:'Planner',driver:'codex',model:'model-parent',status:'running',durationMs:45000},
+  {id:'child',parentId:'parent',title:'Worker',driver:'codex',model:'model-child',status:'completed',durationMs:420000}
+]}/>);
 window.invalidJournal=()=>root.render(<Monitor initialOpen data={{tracked:[]}} now={Date.now()}
   historyStore={{environmentId:'qa',entries:[{provider:'codex',environmentId:'wrong',day:'2025-01-01'}]}}/>);
 window.seedHistory=()=>{
@@ -322,4 +326,34 @@ test('stale compact bar shows the saved weekly quota until its reset',async t=>{
   await page.addScriptTag({content:staleBundle})
   await page.locator('.tm-docked .tm-chip .tm-stale-badge').waitFor()
   assert.match(await page.locator('.tm-docked .tm-chip').first().innerText(),/Stale 9h ago/)
+})
+
+
+test('lineage agents render nested status, models and durations with contrast',async t=>{
+  const page=await fixture(t)
+  await page.evaluate(()=>window.lineageFixture())
+  await page.locator('.tm-docked .tm-chip').first().click()
+  await page.locator('[data-tab=agents]').click()
+  const tree=page.locator('.tm-lineage-tree').first()
+  assert.equal(await tree.locator('.tm-lineage-title').count(),2)
+  assert.match(await tree.innerText(),/Planner[\s\S]*Running[\s\S]*model-parent[\s\S]*Worker[\s\S]*Done[\s\S]*model-child/)
+  assert.equal(await tree.locator('li li .tm-lineage-title').innerText(),'Worker')
+  assert.match(await tree.innerText(),/45s/); assert.match(await tree.innerText(),/7m/)
+  await page.evaluate(()=>{
+    const key='t3-usage-monitor:prefs-v2',prefs=JSON.parse(localStorage.getItem(key))
+    const newValue=JSON.stringify({...prefs,lang:'ru'})
+    localStorage.setItem(key,newValue)
+    window.dispatchEvent(new StorageEvent('storage',{key,newValue,storageArea:localStorage}))
+  })
+  await page.waitForFunction(()=>document.querySelector('.tm-lineage-tree')?.innerText.includes('Работает'))
+  const report=await page.locator('.tm-lineage-summary').locator('..').innerText()
+  assert.doesNotMatch(report,/\?\?\?/)
+  assert.match(report,/Субагенты в текущем чате · 2/)
+  assert.match(report,/×1/)
+  assert.match(report,/Работает · model-parent/)
+  for(const theme of ['light','dark']) {
+    await page.evaluate(value=>{document.documentElement.className=value},theme)
+    await page.waitForFunction(value=>document.querySelector('.tm-overlay').classList.contains('tm-'+value),theme)
+    await checkContrast(page,'lineage '+theme)
+  }
 })

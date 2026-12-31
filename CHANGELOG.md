@@ -6,6 +6,16 @@
 Install or update T3 Usage Monitor from https://github.com/cl4uneck/t3-usage-plugin. Follow the repository installation instructions for my operating system, verify the downloaded release checksum, and tell me how to select the resulting frontend in T3 Code. Ask before making changes outside the installation.
 ```
 
+## [1.3.2]
+
+### Added
+
+- Live subagent Lineage integration in the Agents tab and Overview summary widget for T3 Code `0.1.18`, showing delegated and native subagents (including nested children), provider icons, models, live/completed status, elapsed duration, and model breakdown without inventing per-subagent token counts.
+
+### Verification
+
+- Windows automated checks passed: full test suite, build, packaging, contract, privacy, patch compatibility (`0.1.18`), and version checks.
+
 ## [1.3.1]
 
 ### Changed

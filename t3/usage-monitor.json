@@ -38,7 +38,7 @@
   ],
   "install": {
     "type": "github-release",
-    "url": "https://github.com/cl4uneck/t3-usage-plugin/releases/download/v1.3.1/t3-usage-monitor-frontend-v1.3.1-t3-0.1.18.zip"
+    "url": "https://github.com/cl4uneck/t3-usage-plugin/releases/download/v1.3.2/t3-usage-monitor-frontend-v1.3.2-t3-0.1.18.zip"
   },
   "updatedAt": "2026-12-31"
 }
